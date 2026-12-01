@@ -310,7 +310,7 @@ export default function App() {
         setFlyToTarget({
           lat: latitude,
           lng: longitude,
-          zoom: 17,
+          zoom: 18,
           ts: Date.now(),
         });
         if (dropPin) {
@@ -1034,7 +1034,7 @@ export default function App() {
               setFlyToTarget({
                 lat: userLocation.lat,
                 lng: userLocation.lng,
-                zoom: 17,
+                zoom: 18,
                 ts: Date.now(),
               })
             }

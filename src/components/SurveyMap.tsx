@@ -14,6 +14,8 @@ interface SurveyMapProps {
   onMarkerDragEnd: (id: string, lat: number, lng: number) => void;
 }
 
+const DEFAULT_ZOOM = 18; // ~50 m scale bar
+
 const TILE_LAYERS: Record<
   BaseMapType,
   { url: string; attribution: string; maxZoom: number }
@@ -107,7 +109,7 @@ export function SurveyMap({
 
     const map = L.map(containerRef.current, {
       center: [-6.2, 106.816666], // Jakarta default
-      zoom: 12,
+      zoom: DEFAULT_ZOOM,
       zoomControl: false,
     });
 
@@ -145,7 +147,8 @@ export function SurveyMap({
     const cfg = TILE_LAYERS[baseMap];
     const layer = L.tileLayer(cfg.url, {
       attribution: cfg.attribution,
-      maxZoom: cfg.maxZoom,
+      maxNativeZoom: cfg.maxZoom,
+      maxZoom: 19,
     }).addTo(map);
     tileLayerRef.current = layer;
   }, [baseMap]);
@@ -163,9 +166,13 @@ export function SurveyMap({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !flyToTarget) return;
-    map.flyTo([flyToTarget.lat, flyToTarget.lng], flyToTarget.zoom ?? Math.max(map.getZoom(), 15), {
-      duration: 0.7,
-    });
+    map.flyTo(
+      [flyToTarget.lat, flyToTarget.lng],
+      flyToTarget.zoom ?? Math.max(map.getZoom(), DEFAULT_ZOOM),
+      {
+        duration: 0.7,
+      },
+    );
   }, [flyToTarget]);
 
   useEffect(() => {
