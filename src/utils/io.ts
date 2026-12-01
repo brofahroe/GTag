@@ -1,5 +1,7 @@
 import {
+  DEFAULT_CABLE_CATEGORIES,
   DEFAULT_CATEGORIES,
+  type CableTag,
   type CustomField,
   type SurveyCategory,
   type SurveyMarker,
@@ -497,5 +499,318 @@ export function importFromCSV(
     });
   }
 
+  return result;
+}
+
+export function exportCablesToGeoJSON(
+  cables: CableTag[],
+  categories: SurveyCategory[] = DEFAULT_CABLE_CATEGORIES,
+): string {
+  const catMap = new Map(categories.map((c) => [c.id, c.name]));
+  const fc = {
+    type: 'FeatureCollection',
+    features: cables.map((c) => ({
+      type: 'Feature',
+      id: c.id,
+      geometry: {
+        type: 'Point',
+        coordinates: [c.lng, c.lat],
+      },
+      properties: {
+        featureType: 'cable',
+        title: c.title,
+        category: catMap.get(c.categoryId) ?? c.categoryId,
+        categoryId: c.categoryId,
+        color: c.color,
+        length: c.length,
+        startPoint: c.startPoint,
+        endPoint: c.endPoint,
+        location: c.location,
+        status: c.status,
+        surveyor: c.surveyor,
+        tags: c.tags,
+        description: c.description,
+        photoCount: c.photos.length,
+        createdAt: c.createdAt,
+        updatedAt: c.updatedAt,
+      },
+    })),
+  };
+  return JSON.stringify(fc, null, 2);
+}
+
+export function exportCablesToKML(
+  cables: CableTag[],
+  categories: SurveyCategory[] = DEFAULT_CABLE_CATEGORIES,
+): string {
+  const catMap = new Map(categories.map((c) => [c.id, c.name]));
+  const placemarks = cables
+    .map((c) => {
+      const catName = catMap.get(c.categoryId) ?? c.categoryId;
+      const extendedData = [
+        `<Data name="category"><value>${escapeXml(catName)}</value></Data>`,
+        `<Data name="panjang"><value>${escapeXml(c.length)}</value></Data>`,
+        `<Data name="start"><value>${escapeXml(c.startPoint)}</value></Data>`,
+        `<Data name="end"><value>${escapeXml(c.endPoint)}</value></Data>`,
+        `<Data name="lokasi"><value>${escapeXml(c.location)}</value></Data>`,
+        `<Data name="status"><value>${escapeXml(c.status)}</value></Data>`,
+        `<Data name="tags"><value>${escapeXml(c.tags.join(', '))}</value></Data>`,
+        `<Data name="surveyor"><value>${escapeXml(c.surveyor)}</value></Data>`,
+        `<Data name="color"><value>${escapeXml(c.color)}</value></Data>`,
+      ].join('\n        ');
+
+      return `    <Placemark>
+      <name>${escapeXml(c.title)}</name>
+      <description>${escapeXml(c.description)}</description>
+      <ExtendedData>
+        ${extendedData}
+      </ExtendedData>
+      <Point>
+        <coordinates>${c.lng},${c.lat},0</coordinates>
+      </Point>
+    </Placemark>`;
+    })
+    .join('\n');
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document>
+    <name>GTag Kabel Export</name>
+${placemarks}
+  </Document>
+</kml>`;
+}
+
+export function exportCablesToCSV(
+  cables: CableTag[],
+  categories: SurveyCategory[] = DEFAULT_CABLE_CATEGORIES,
+): string {
+  const catMap = new Map(categories.map((c) => [c.id, c.name]));
+  const headers = [
+    'id',
+    'title',
+    'category',
+    'panjang',
+    'start',
+    'end',
+    'lokasi',
+    'lat',
+    'lng',
+    'status',
+    'tags',
+    'surveyor',
+    'description',
+    'color',
+    'photo_count',
+    'created_at',
+    'updated_at',
+  ];
+
+  const rows = cables.map((c) =>
+    [
+      c.id,
+      c.title,
+      catMap.get(c.categoryId) ?? c.categoryId,
+      c.length,
+      c.startPoint,
+      c.endPoint,
+      c.location,
+      String(c.lat),
+      String(c.lng),
+      c.status,
+      c.tags.join('; '),
+      c.surveyor,
+      c.description,
+      c.color,
+      String(c.photos.length),
+      c.createdAt,
+      c.updatedAt,
+    ]
+      .map(escapeCsvCell)
+      .join(','),
+  );
+
+  return [headers.map(escapeCsvCell).join(','), ...rows].join('\r\n');
+}
+
+export function importCablesFromGeoJSON(
+  text: string,
+  categories: SurveyCategory[] = DEFAULT_CABLE_CATEGORIES,
+): CableTag[] {
+  const data = JSON.parse(text) as {
+    type?: string;
+    features?: Array<{
+      geometry?: { type?: string; coordinates?: unknown };
+      properties?: Record<string, unknown>;
+    }>;
+  };
+  const features =
+    data.type === 'FeatureCollection' && Array.isArray(data.features)
+      ? data.features
+      : data.type === 'Feature'
+        ? [data as unknown as NonNullable<typeof data.features>[number]]
+        : [];
+  const now = new Date().toISOString();
+  const result: CableTag[] = [];
+
+  for (const f of features) {
+    if (!f.geometry || f.geometry.type !== 'Point') continue;
+    const coords = f.geometry.coordinates;
+    if (!Array.isArray(coords) || coords.length < 2) continue;
+    const lng = Number(coords[0]);
+    const lat = Number(coords[1]);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+
+    const props = f.properties ?? {};
+    const cat = matchCategory(
+      String(props.categoryId ?? props.category ?? ''),
+      categories,
+    );
+
+    result.push({
+      id: makeId(),
+      title: String(props.title ?? props.name ?? 'Kabel Import'),
+      categoryId: cat.id,
+      color: String(props.color ?? cat.color),
+      length: String(props.length ?? props.panjang ?? ''),
+      startPoint: String(props.startPoint ?? props.start ?? ''),
+      endPoint: String(props.endPoint ?? props.end ?? ''),
+      location: String(
+        props.location ?? props.lokasi ?? `${lat.toFixed(6)}, ${lng.toFixed(6)}`,
+      ),
+      lat,
+      lng,
+      status: normalizeStatus(props.status),
+      surveyor: String(props.surveyor ?? ''),
+      tags: parseTags(props.tags),
+      description: String(props.description ?? props.desc ?? ''),
+      photos: [],
+      createdAt: String(props.createdAt ?? now),
+      updatedAt: now,
+    });
+  }
+  return result;
+}
+
+export function importCablesFromKML(
+  text: string,
+  categories: SurveyCategory[] = DEFAULT_CABLE_CATEGORIES,
+): CableTag[] {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(text, 'text/xml');
+  const placemarks = Array.from(doc.getElementsByTagName('Placemark'));
+  const now = new Date().toISOString();
+  const result: CableTag[] = [];
+
+  for (const pm of placemarks) {
+    const coordEl = pm.getElementsByTagName('coordinates')[0];
+    if (!coordEl?.textContent) continue;
+    const parts = coordEl.textContent.trim().split(/[\s,]+/);
+    if (parts.length < 2) continue;
+    const lng = Number(parts[0]);
+    const lat = Number(parts[1]);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+
+    const title =
+      pm.getElementsByTagName('name')[0]?.textContent?.trim() || 'Kabel KML';
+    const description =
+      pm.getElementsByTagName('description')[0]?.textContent?.trim() || '';
+
+    const extMap = new Map<string, string>();
+    const dataEls = Array.from(pm.getElementsByTagName('Data'));
+    for (const d of dataEls) {
+      const name = d.getAttribute('name')?.trim().toLowerCase();
+      const val = d.getElementsByTagName('value')[0]?.textContent?.trim() ?? '';
+      if (name) extMap.set(name, val);
+    }
+
+    const cat = matchCategory(extMap.get('category') ?? '', categories);
+    result.push({
+      id: makeId(),
+      title,
+      categoryId: cat.id,
+      color: extMap.get('color') || cat.color,
+      length: extMap.get('panjang') ?? extMap.get('length') ?? '',
+      startPoint: extMap.get('start') ?? extMap.get('startpoint') ?? '',
+      endPoint: extMap.get('end') ?? extMap.get('endpoint') ?? '',
+      location:
+        extMap.get('lokasi') ??
+        extMap.get('location') ??
+        `${lat.toFixed(6)}, ${lng.toFixed(6)}`,
+      lat,
+      lng,
+      status: normalizeStatus(extMap.get('status')),
+      surveyor: extMap.get('surveyor') ?? '',
+      tags: parseTags(extMap.get('tags') ?? ''),
+      description,
+      photos: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+  return result;
+}
+
+export function importCablesFromCSV(
+  text: string,
+  categories: SurveyCategory[] = DEFAULT_CABLE_CATEGORIES,
+): CableTag[] {
+  const rows = parseCsvRows(text);
+  if (rows.length < 2) return [];
+
+  const headers = rows[0].map((h) => h.trim().toLowerCase());
+  const latIdx = headers.findIndex((h) => ['lat', 'latitude', 'y'].includes(h));
+  const lngIdx = headers.findIndex((h) =>
+    ['lng', 'lon', 'long', 'longitude', 'x'].includes(h),
+  );
+  if (latIdx === -1 || lngIdx === -1) {
+    throw new Error('Kolom lat/latitude dan lng/longitude tidak ditemukan di CSV.');
+  }
+
+  const findIdx = (names: string[]) => headers.findIndex((h) => names.includes(h));
+  const titleIdx = findIdx(['title', 'name', 'nama', 'judul']);
+  const catIdx = findIdx(['category', 'kategori']);
+  const lenIdx = findIdx(['panjang', 'length', 'length_m']);
+  const startIdx = findIdx(['start', 'start_point', 'startpoint', 'awal']);
+  const endIdx = findIdx(['end', 'end_point', 'endpoint', 'akhir']);
+  const locIdx = findIdx(['lokasi', 'location', 'alamat']);
+  const statusIdx = findIdx(['status']);
+  const tagsIdx = findIdx(['tags', 'tag', 'label']);
+  const surveyorIdx = findIdx(['surveyor', 'petugas']);
+  const descIdx = findIdx(['description', 'desc', 'deskripsi', 'catatan']);
+  const colorIdx = findIdx(['color', 'warna']);
+
+  const now = new Date().toISOString();
+  const result: CableTag[] = [];
+
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    const lat = Number(r[latIdx]);
+    const lng = Number(r[lngIdx]);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+
+    const cat = matchCategory(catIdx !== -1 ? r[catIdx] ?? '' : '', categories);
+    result.push({
+      id: makeId(),
+      title: (titleIdx !== -1 ? r[titleIdx]?.trim() : '') || `Kabel#${i}`,
+      categoryId: cat.id,
+      color: (colorIdx !== -1 ? r[colorIdx]?.trim() : '') || cat.color,
+      length: lenIdx !== -1 ? r[lenIdx]?.trim() ?? '' : '',
+      startPoint: startIdx !== -1 ? r[startIdx]?.trim() ?? '' : '',
+      endPoint: endIdx !== -1 ? r[endIdx]?.trim() ?? '' : '',
+      location:
+        (locIdx !== -1 ? r[locIdx]?.trim() : '') ||
+        `${lat.toFixed(6)}, ${lng.toFixed(6)}`,
+      lat,
+      lng,
+      status: normalizeStatus(statusIdx !== -1 ? r[statusIdx] : ''),
+      surveyor: surveyorIdx !== -1 ? r[surveyorIdx]?.trim() ?? '' : '',
+      tags: parseTags(tagsIdx !== -1 ? r[tagsIdx] ?? '' : ''),
+      description: descIdx !== -1 ? r[descIdx]?.trim() ?? '' : '',
+      photos: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
   return result;
 }

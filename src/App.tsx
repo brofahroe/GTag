@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
+  Cable,
   Camera,
+  Cloud,
   Crosshair,
   Download,
   Filter,
@@ -18,36 +20,89 @@ import {
   X,
 } from 'lucide-react';
 import {
+  DEFAULT_CABLE_CATEGORIES,
   STATUS_COLORS,
   STATUS_LABELS,
+  type ActiveTab,
   type BaseMapType,
+  type CableTag,
   type SurveyCategory,
   type SurveyMarker,
   type SurveyStatus,
   type UserLocation,
 } from './types/survey';
 import {
+  bulkSaveCables,
   bulkSaveMarkers,
+  clearAllCables,
   clearAllMarkers,
+  deleteCable,
   deleteCategory,
   deleteMarker,
+  getAllCables,
   getAllCategories,
   getAllMarkers,
+  saveCable,
   saveCategory,
   saveMarker,
 } from './utils/db';
 import {
+  exportCablesToCSV,
+  exportCablesToGeoJSON,
+  exportCablesToKML,
   exportToCSV,
   exportToGeoJSON,
   exportToKML,
+  importCablesFromCSV,
+  importCablesFromGeoJSON,
+  importCablesFromKML,
   importFromCSV,
   importFromGeoJSON,
   importFromKML,
   triggerDownload,
 } from './utils/io';
+import {
+  deleteCableFromFirebase,
+  deleteMarkerFromFirebase,
+  pullAllFromFirebase,
+  saveCableToFirebase,
+  saveMarkerToFirebase,
+} from './utils/firebase';
+import { loadSyncSettings } from './utils/sync';
 import { SurveyMap } from './components/SurveyMap';
 import { MarkerDrawer } from './components/MarkerDrawer';
+import { CableDrawer } from './components/CableDrawer';
 import { CategoryModal } from './components/CategoryModal';
+import { SyncModal } from './components/SyncModal';
+
+const LAST_LOCATION_STORAGE_KEY = 'gtag-last-location';
+
+function loadLastKnownCenter(): [number, number] | undefined {
+  try {
+    const raw = localStorage.getItem(LAST_LOCATION_STORAGE_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as { lat?: unknown; lng?: unknown };
+    const lat = Number(parsed.lat);
+    const lng = Number(parsed.lng);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      return [lat, lng];
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return undefined;
+}
+
+function saveLastKnownCenter(lat: number, lng: number): void {
+  try {
+    localStorage.setItem(
+      LAST_LOCATION_STORAGE_KEY,
+      JSON.stringify({ lat, lng }),
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function getNextPoleTitle(existingMarkers: SurveyMarker[]): string {
   let maxNum = 0;
@@ -95,8 +150,54 @@ function createEmptyMarker(
   };
 }
 
+function getNextCableTitle(existingCables: CableTag[]): string {
+  let maxNum = 0;
+  for (const c of existingCables) {
+    const match = /^Cable#(\d+)$/i.exec(c.title.trim());
+    if (match) {
+      const n = Number(match[1]);
+      if (n > maxNum) maxNum = n;
+    }
+  }
+  const nextNum = Math.max(maxNum + 1, existingCables.length + 1);
+  return `Cable#${nextNum}`;
+}
+
+function createEmptyCable(
+  lat: number,
+  lng: number,
+  existingCables: CableTag[],
+): CableTag {
+  const defaultCat = DEFAULT_CABLE_CATEGORIES[0];
+  const now = new Date().toISOString();
+  return {
+    id:
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `cb_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    title: getNextCableTitle(existingCables),
+    categoryId: defaultCat.id,
+    color: defaultCat.color,
+    length: '',
+    startPoint: '',
+    endPoint: '',
+    location: `${lat.toFixed(6)}, ${lng.toFixed(6)}`,
+    lat,
+    lng,
+    status: 'pending',
+    surveyor: '',
+    tags: [],
+    description: '',
+    photos: [],
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
 export default function App() {
+  const [activeTab, setActiveTab] = useState<ActiveTab>('markers');
   const [markers, setMarkers] = useState<SurveyMarker[]>([]);
+  const [cables, setCables] = useState<CableTag[]>([]);
   const [categories, setCategories] = useState<SurveyCategory[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -111,36 +212,60 @@ export default function App() {
   const [baseMap, setBaseMap] = useState<BaseMapType>('osm');
   const [selectedMarkerId, setSelectedMarkerId] = useState<string | null>(null);
   const [draftMarker, setDraftMarker] = useState<SurveyMarker | null>(null);
+  const [selectedCableId, setSelectedCableId] = useState<string | null>(null);
+  const [draftCable, setDraftCable] = useState<CableTag | null>(null);
   const [flyToTarget, setFlyToTarget] = useState<{
     lat: number;
     lng: number;
     zoom?: number;
+    instant?: boolean;
     ts: number;
   } | null>(null);
   const [userLocation, setUserLocation] = useState<UserLocation | null>(null);
+  const [initialCenter] = useState<[number, number] | undefined>(() =>
+    loadLastKnownCenter(),
+  );
 
   const [searchQuery, setSearchQuery] = useState('');
   const [filterCategory, setFilterCategory] = useState<string>('all');
+  const [filterCableCategory, setFilterCableCategory] = useState<string>('all');
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [filterTag, setFilterTag] = useState<string>('all');
 
   const [showCategoryModal, setShowCategoryModal] = useState(false);
+  const [showSyncModal, setShowSyncModal] = useState(false);
+  const [firebaseAutoSync, setFirebaseAutoSync] = useState(
+    () => loadSyncSettings().firebaseAutoSync,
+  );
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const watchIdRef = useRef<number | null>(null);
+  const hasCenteredOnInitialLocationRef = useRef(false);
 
   const startLocationWatch = useCallback(() => {
     if (!navigator.geolocation || watchIdRef.current !== null) return;
     watchIdRef.current = navigator.geolocation.watchPosition(
       (pos) => {
+        const { latitude, longitude, accuracy } = pos.coords;
         setUserLocation({
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          accuracy: pos.coords.accuracy,
+          lat: latitude,
+          lng: longitude,
+          accuracy,
           timestamp: pos.timestamp || Date.now(),
         });
+        saveLastKnownCenter(latitude, longitude);
+        if (!hasCenteredOnInitialLocationRef.current) {
+          hasCenteredOnInitialLocationRef.current = true;
+          setFlyToTarget({
+            lat: latitude,
+            lng: longitude,
+            zoom: 18,
+            instant: true,
+            ts: Date.now(),
+          });
+        }
       },
       () => {
         if (watchIdRef.current !== null) {
@@ -184,16 +309,88 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
     async function init() {
-      const [loadedCats, loadedMarkers] = await Promise.all([
+      const [loadedCats, loadedMarkers, loadedCables] = await Promise.all([
         getAllCategories(),
         getAllMarkers(),
+        getAllCables(),
       ]);
+      if (cancelled) return;
       setCategories(loadedCats);
       setMarkers(loadedMarkers);
+      setCables(loadedCables);
       setLoading(false);
+
+      if (loadSyncSettings().firebaseAutoSync && navigator.onLine) {
+        try {
+          const remote = await pullAllFromFirebase();
+          if (cancelled) return;
+
+          if (remote.markers.length > 0) {
+            const mergedMap = new Map(loadedMarkers.map((m) => [m.id, m]));
+            const toPersist: SurveyMarker[] = [];
+            for (const rm of remote.markers) {
+              const local = mergedMap.get(rm.id);
+              if (
+                !local ||
+                new Date(rm.updatedAt).getTime() >=
+                  new Date(local.updatedAt).getTime()
+              ) {
+                mergedMap.set(rm.id, rm);
+                toPersist.push(rm);
+              }
+            }
+            if (toPersist.length > 0) {
+              await bulkSaveMarkers(toPersist);
+              if (!cancelled) {
+                setMarkers(
+                  Array.from(mergedMap.values()).sort(
+                    (a, b) =>
+                      new Date(b.updatedAt).getTime() -
+                      new Date(a.updatedAt).getTime(),
+                  ),
+                );
+              }
+            }
+          }
+
+          if (remote.cables.length > 0) {
+            const mergedMap = new Map(loadedCables.map((c) => [c.id, c]));
+            const toPersist: CableTag[] = [];
+            for (const rc of remote.cables) {
+              const local = mergedMap.get(rc.id);
+              if (
+                !local ||
+                new Date(rc.updatedAt).getTime() >=
+                  new Date(local.updatedAt).getTime()
+              ) {
+                mergedMap.set(rc.id, rc);
+                toPersist.push(rc);
+              }
+            }
+            if (toPersist.length > 0) {
+              await bulkSaveCables(toPersist);
+              if (!cancelled) {
+                setCables(
+                  Array.from(mergedMap.values()).sort(
+                    (a, b) =>
+                      new Date(b.updatedAt).getTime() -
+                      new Date(a.updatedAt).getTime(),
+                  ),
+                );
+              }
+            }
+          }
+        } catch {
+          // Offline or Firestore not yet enabled — keep local IndexedDB data
+        }
+      }
     }
     void init();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const allKnownTags = useMemo(() => {
@@ -203,8 +400,24 @@ export default function App() {
         if (t.trim()) set.add(t.trim());
       }
     }
+    for (const c of cables) {
+      for (const t of c.tags) {
+        if (t.trim()) set.add(t.trim());
+      }
+    }
     return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [markers]);
+  }, [markers, cables]);
+
+  const poleTitles = useMemo(
+    () =>
+      Array.from(new Set(markers.map((m) => m.title.trim()).filter(Boolean))),
+    [markers],
+  );
+
+  const cableCatMap = useMemo(
+    () => new Map(DEFAULT_CABLE_CATEGORIES.map((c) => [c.id, c])),
+    [],
+  );
 
   const filteredMarkers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -231,28 +444,99 @@ export default function App() {
     });
   }, [markers, searchQuery, filterCategory, filterStatus, filterTag]);
 
+  const filteredCables = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return cables.filter((c) => {
+      if (filterCableCategory !== 'all' && c.categoryId !== filterCableCategory) {
+        return false;
+      }
+      if (filterStatus !== 'all' && c.status !== filterStatus) {
+        return false;
+      }
+      if (filterTag !== 'all' && !c.tags.includes(filterTag)) {
+        return false;
+      }
+      if (!q) return true;
+      const catName = cableCatMap.get(c.categoryId)?.name ?? c.categoryId;
+      return (
+        c.title.toLowerCase().includes(q) ||
+        catName.toLowerCase().includes(q) ||
+        c.length.toLowerCase().includes(q) ||
+        c.startPoint.toLowerCase().includes(q) ||
+        c.endPoint.toLowerCase().includes(q) ||
+        c.location.toLowerCase().includes(q) ||
+        c.surveyor.toLowerCase().includes(q) ||
+        c.description.toLowerCase().includes(q) ||
+        c.tags.some((t) => t.toLowerCase().includes(q))
+      );
+    });
+  }, [
+    cables,
+    cableCatMap,
+    searchQuery,
+    filterCableCategory,
+    filterStatus,
+    filterTag,
+  ]);
+
   const activeMarker = useMemo(() => {
     if (draftMarker) return draftMarker;
     if (!selectedMarkerId) return null;
     return markers.find((m) => m.id === selectedMarkerId) ?? null;
   }, [draftMarker, selectedMarkerId, markers]);
 
+  const activeCable = useMemo(() => {
+    if (draftCable) return draftCable;
+    if (!selectedCableId) return null;
+    return cables.find((c) => c.id === selectedCableId) ?? null;
+  }, [draftCable, selectedCableId, cables]);
+
   const handleMapClick = (lat: number, lng: number) => {
     if (!addMode) return;
-    const newMarker = createEmptyMarker(lat, lng, categories, markers);
-    setDraftMarker(newMarker);
-    setSelectedMarkerId(null);
+    if (activeTab === 'cables') {
+      const newCable = createEmptyCable(lat, lng, cables);
+      setDraftCable(newCable);
+      setSelectedCableId(null);
+      setDraftMarker(null);
+      setSelectedMarkerId(null);
+    } else {
+      const newMarker = createEmptyMarker(lat, lng, categories, markers);
+      setDraftMarker(newMarker);
+      setSelectedMarkerId(null);
+      setDraftCable(null);
+      setSelectedCableId(null);
+    }
     setAddMode(false);
   };
 
   const handleSelectMarker = (id: string) => {
+    setActiveTab('markers');
     setDraftMarker(null);
+    setDraftCable(null);
+    setSelectedCableId(null);
     setSelectedMarkerId(id);
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
       setSidebarOpen(false);
     }
     const found = markers.find((m) => m.id === id);
     if (found) {
+      hasCenteredOnInitialLocationRef.current = true;
+      setFlyToTarget({ lat: found.lat, lng: found.lng, ts: Date.now() });
+    }
+  };
+
+  const handleSelectCable = (id: string) => {
+    setActiveTab('cables');
+    setDraftCable(null);
+    setDraftMarker(null);
+    setSelectedMarkerId(null);
+    setSelectedCableId(id);
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      setSidebarOpen(false);
+    }
+    const found = cables.find((c) => c.id === id);
+    if (found) {
+      hasCenteredOnInitialLocationRef.current = true;
       setFlyToTarget({ lat: found.lat, lng: found.lng, ts: Date.now() });
     }
   };
@@ -269,6 +553,9 @@ export default function App() {
     setDraftMarker(null);
     setSelectedMarkerId(saved.id);
     showToast(`Titik "${saved.title}" disimpan`);
+    if (firebaseAutoSync) {
+      void saveMarkerToFirebase(saved).catch(() => undefined);
+    }
   };
 
   const handleDeleteMarker = async (id: string) => {
@@ -276,6 +563,9 @@ export default function App() {
     setMarkers((prev) => prev.filter((m) => m.id !== id));
     if (selectedMarkerId === id) setSelectedMarkerId(null);
     showToast('Titik dihapus');
+    if (firebaseAutoSync) {
+      void deleteMarkerFromFirebase(id).catch(() => undefined);
+    }
   };
 
   const handleMarkerDragEnd = async (id: string, lat: number, lng: number) => {
@@ -290,6 +580,60 @@ export default function App() {
     await saveMarker(updated);
     setMarkers((prev) => prev.map((m) => (m.id === id ? updated : m)));
     showToast('Posisi titik diperbarui');
+    if (firebaseAutoSync) {
+      void saveMarkerToFirebase(updated).catch(() => undefined);
+    }
+  };
+
+  const handleSaveCable = async (saved: CableTag) => {
+    await saveCable(saved);
+    setCables((prev) => {
+      const exists = prev.some((c) => c.id === saved.id);
+      if (exists) {
+        return prev.map((c) => (c.id === saved.id ? saved : c));
+      }
+      return [saved, ...prev];
+    });
+    setDraftCable(null);
+    setSelectedCableId(saved.id);
+    showToast(`Tag kabel "${saved.title}" disimpan`);
+    if (firebaseAutoSync) {
+      void saveCableToFirebase(saved).catch(() => undefined);
+    }
+  };
+
+  const handleDeleteCable = async (id: string) => {
+    await deleteCable(id);
+    setCables((prev) => prev.filter((c) => c.id !== id));
+    if (selectedCableId === id) setSelectedCableId(null);
+    showToast('Tag kabel dihapus');
+    if (firebaseAutoSync) {
+      void deleteCableFromFirebase(id).catch(() => undefined);
+    }
+  };
+
+  const handleCableDragEnd = async (id: string, lat: number, lng: number) => {
+    const target = cables.find((c) => c.id === id);
+    if (!target) return;
+    const looksLikeCoords = /^-?\d+\.\d+,\s*-?\d+\.\d+$/.test(
+      target.location.trim(),
+    );
+    const updated: CableTag = {
+      ...target,
+      lat,
+      lng,
+      location:
+        !target.location.trim() || looksLikeCoords
+          ? `${lat.toFixed(6)}, ${lng.toFixed(6)}`
+          : target.location,
+      updatedAt: new Date().toISOString(),
+    };
+    await saveCable(updated);
+    setCables((prev) => prev.map((c) => (c.id === id ? updated : c)));
+    showToast('Posisi tag kabel diperbarui');
+    if (firebaseAutoSync) {
+      void saveCableToFirebase(updated).catch(() => undefined);
+    }
   };
 
   const handleLocateMe = (dropPin: boolean) => {
@@ -300,6 +644,8 @@ export default function App() {
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         const { latitude, longitude, accuracy } = pos.coords;
+        hasCenteredOnInitialLocationRef.current = true;
+        saveLastKnownCenter(latitude, longitude);
         setUserLocation({
           lat: latitude,
           lng: longitude,
@@ -314,8 +660,17 @@ export default function App() {
           ts: Date.now(),
         });
         if (dropPin) {
-          setDraftMarker(createEmptyMarker(latitude, longitude, categories, markers));
-          setSelectedMarkerId(null);
+          if (activeTab === 'cables') {
+            setDraftCable(createEmptyCable(latitude, longitude, cables));
+            setSelectedCableId(null);
+            setDraftMarker(null);
+            setSelectedMarkerId(null);
+          } else {
+            setDraftMarker(createEmptyMarker(latitude, longitude, categories, markers));
+            setSelectedMarkerId(null);
+            setDraftCable(null);
+            setSelectedCableId(null);
+          }
           setAddMode(false);
         }
       },
@@ -328,12 +683,42 @@ export default function App() {
 
   const handleExport = (format: 'geojson' | 'kml' | 'csv') => {
     setShowExportMenu(false);
+    const stamp = new Date().toISOString().slice(0, 10);
+
+    if (activeTab === 'cables') {
+      const target = filteredCables;
+      if (target.length === 0) {
+        showToast('Tidak ada tag kabel untuk diekspor');
+        return;
+      }
+      if (format === 'geojson') {
+        triggerDownload(
+          exportCablesToGeoJSON(target),
+          `gtag-cables-${stamp}.geojson`,
+          'application/geo+json',
+        );
+      } else if (format === 'kml') {
+        triggerDownload(
+          exportCablesToKML(target),
+          `gtag-cables-${stamp}.kml`,
+          'application/vnd.google-earth.kml+xml',
+        );
+      } else {
+        triggerDownload(
+          exportCablesToCSV(target),
+          `gtag-cables-${stamp}.csv`,
+          'text/csv;charset=utf-8',
+        );
+      }
+      showToast(`Berhasil ekspor ${target.length} tag kabel (${format.toUpperCase()})`);
+      return;
+    }
+
     const target = filteredMarkers;
     if (target.length === 0) {
       showToast('Tidak ada titik untuk diekspor');
       return;
     }
-    const stamp = new Date().toISOString().slice(0, 10);
     if (format === 'geojson') {
       triggerDownload(
         exportToGeoJSON(target, categories),
@@ -362,6 +747,37 @@ export default function App() {
     try {
       const text = await file.text();
       const lower = file.name.toLowerCase();
+
+      if (activeTab === 'cables') {
+        let imported: CableTag[] = [];
+        if (lower.endsWith('.geojson') || lower.endsWith('.json')) {
+          imported = importCablesFromGeoJSON(text);
+        } else if (lower.endsWith('.kml')) {
+          imported = importCablesFromKML(text);
+        } else if (lower.endsWith('.csv')) {
+          imported = importCablesFromCSV(text);
+        } else {
+          throw new Error('Format file harus .geojson, .json, .kml, atau .csv');
+        }
+
+        if (imported.length === 0) {
+          showToast('Tidak ada data kabel valid yang ditemukan di file');
+          return;
+        }
+
+        await bulkSaveCables(imported);
+        setCables((prev) => [...imported, ...prev]);
+        hasCenteredOnInitialLocationRef.current = true;
+        setFlyToTarget({
+          lat: imported[0].lat,
+          lng: imported[0].lng,
+          zoom: 16,
+          ts: Date.now(),
+        });
+        showToast(`Berhasil impor ${imported.length} tag kabel dari ${file.name}`);
+        return;
+      }
+
       let imported: SurveyMarker[] = [];
       if (lower.endsWith('.geojson') || lower.endsWith('.json')) {
         imported = importFromGeoJSON(text, categories);
@@ -380,6 +796,7 @@ export default function App() {
 
       await bulkSaveMarkers(imported);
       setMarkers((prev) => [...imported, ...prev]);
+      hasCenteredOnInitialLocationRef.current = true;
       setFlyToTarget({
         lat: imported[0].lat,
         lng: imported[0].lng,
@@ -405,6 +822,19 @@ export default function App() {
   };
 
   const handleClearAll = async () => {
+    if (activeTab === 'cables') {
+      if (cables.length === 0) return;
+      if (!confirm(`Hapus semua ${cables.length} tag kabel dari penyimpanan lokal?`)) {
+        return;
+      }
+      await clearAllCables();
+      setCables([]);
+      setSelectedCableId(null);
+      setDraftCable(null);
+      showToast('Semua data tag kabel dihapus');
+      return;
+    }
+
     if (markers.length === 0) return;
     if (!confirm(`Hapus semua ${markers.length} titik survey dari penyimpanan lokal?`)) {
       return;
@@ -414,6 +844,39 @@ export default function App() {
     setSelectedMarkerId(null);
     setDraftMarker(null);
     showToast('Semua data titik dihapus');
+  };
+
+  const handleMergeRemoteData = async (remote: {
+    markers?: SurveyMarker[];
+    cables?: CableTag[];
+  }) => {
+    if (Array.isArray(remote.markers) && remote.markers.length > 0) {
+      await bulkSaveMarkers(remote.markers);
+      setMarkers((prev) => {
+        const merged = new Map(prev.map((m) => [m.id, m]));
+        for (const m of remote.markers ?? []) {
+          merged.set(m.id, m);
+        }
+        return Array.from(merged.values()).sort(
+          (a, b) =>
+            new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
+        );
+      });
+    }
+    if (Array.isArray(remote.cables) && remote.cables.length > 0) {
+      await bulkSaveCables(remote.cables);
+      setCables((prev) => {
+        const merged = new Map(prev.map((c) => [c.id, c]));
+        for (const c of remote.cables ?? []) {
+          merged.set(c.id, c);
+        }
+        return Array.from(merged.values()).sort(
+          (a, b) =>
+            new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
+        );
+      });
+    }
+    showToast('Sinkronisasi data selesai');
   };
 
   const catMap = useMemo(
@@ -466,19 +929,114 @@ export default function App() {
                 </div>
               </div>
             </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <button
+                type="button"
+                onClick={() => setShowSyncModal(true)}
+                style={{
+                  background: 'rgba(37,99,235,0.22)',
+                  border: '1px solid rgba(96,165,250,0.45)',
+                  color: '#93c5fd',
+                  cursor: 'pointer',
+                  padding: '5px 8px',
+                  borderRadius: 7,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                }}
+                title="Simpan / Sinkronisasi ke Database, Google Drive, atau Nextcloud"
+              >
+                <Cloud size={14} /> Sync
+              </button>
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(false)}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  color: '#cbd5e1',
+                  cursor: 'pointer',
+                  padding: 4,
+                }}
+                title="Sembunyikan panel"
+              >
+                <X size={18} />
+              </button>
+            </div>
+          </div>
+
+          {/* Primary Tabs: Titik / Pole vs Kabel */}
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: '1fr 1fr',
+              gap: 6,
+              padding: '8px 12px',
+              background: '#f1f5f9',
+              borderBottom: '1px solid #e2e8f0',
+            }}
+          >
             <button
               type="button"
-              onClick={() => setSidebarOpen(false)}
-              style={{
-                background: 'transparent',
-                border: 'none',
-                color: '#cbd5e1',
-                cursor: 'pointer',
-                padding: 4,
+              onClick={() => {
+                setActiveTab('markers');
+                setShowExportMenu(false);
               }}
-              title="Sembunyikan panel"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+                padding: '7px 10px',
+                borderRadius: 8,
+                border:
+                  activeTab === 'markers'
+                    ? '1px solid #2563eb'
+                    : '1px solid transparent',
+                background: activeTab === 'markers' ? '#ffffff' : 'transparent',
+                color: activeTab === 'markers' ? '#2563eb' : '#475569',
+                fontWeight: 700,
+                fontSize: 12.5,
+                cursor: 'pointer',
+                boxShadow:
+                  activeTab === 'markers'
+                    ? '0 1px 3px rgba(15,23,42,0.08)'
+                    : 'none',
+              }}
             >
-              <X size={18} />
+              <MapPin size={14} /> Titik ({markers.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('cables');
+                setShowExportMenu(false);
+              }}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+                padding: '7px 10px',
+                borderRadius: 8,
+                border:
+                  activeTab === 'cables'
+                    ? '1px solid #2563eb'
+                    : '1px solid transparent',
+                background: activeTab === 'cables' ? '#ffffff' : 'transparent',
+                color: activeTab === 'cables' ? '#2563eb' : '#475569',
+                fontWeight: 700,
+                fontSize: 12.5,
+                cursor: 'pointer',
+                boxShadow:
+                  activeTab === 'cables'
+                    ? '0 1px 3px rgba(15,23,42,0.08)'
+                    : 'none',
+              }}
+            >
+              <Cable size={14} /> Kabel ({cables.length})
             </button>
           </div>
 
@@ -503,7 +1061,11 @@ export default function App() {
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Cari judul, tag, surveyor, atribut..."
+                placeholder={
+                  activeTab === 'cables'
+                    ? 'Cari kabel, C24-C144, start, end, lokasi...'
+                    : 'Cari judul, tag, surveyor, atribut...'
+                }
                 style={{
                   width: '100%',
                   padding: '8px 30px 8px 32px',
@@ -533,18 +1095,33 @@ export default function App() {
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-              <select
-                value={filterCategory}
-                onChange={(e) => setFilterCategory(e.target.value)}
-                style={filterSelectStyle}
-              >
-                <option value="all">Semua Kategori</option>
-                {categories.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
+              {activeTab === 'cables' ? (
+                <select
+                  value={filterCableCategory}
+                  onChange={(e) => setFilterCableCategory(e.target.value)}
+                  style={filterSelectStyle}
+                >
+                  <option value="all">Semua Kabel (C24–C144)</option>
+                  {DEFAULT_CABLE_CATEGORIES.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <select
+                  value={filterCategory}
+                  onChange={(e) => setFilterCategory(e.target.value)}
+                  style={filterSelectStyle}
+                >
+                  <option value="all">Semua Kategori</option>
+                  {categories.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              )}
 
               <select
                 value={filterStatus}
@@ -606,25 +1183,38 @@ export default function App() {
               color: '#475569',
             }}
           >
-            <span>
-              Menampilkan <strong>{filteredMarkers.length}</strong> dari{' '}
-              <strong>{markers.length}</strong> titik
-            </span>
+            {activeTab === 'cables' ? (
+              <span>
+                Menampilkan <strong>{filteredCables.length}</strong> dari{' '}
+                <strong>{cables.length}</strong> kabel
+              </span>
+            ) : (
+              <span>
+                Menampilkan <strong>{filteredMarkers.length}</strong> dari{' '}
+                <strong>{markers.length}</strong> titik
+              </span>
+            )}
             <div style={{ display: 'flex', gap: 8 }}>
-              <button
-                type="button"
-                onClick={() => setShowCategoryModal(true)}
-                style={textActionStyle}
-                title="Kelola kategori"
-              >
-                <Settings size={13} /> Kategori
-              </button>
-              {markers.length > 0 && (
+              {activeTab === 'markers' && (
+                <button
+                  type="button"
+                  onClick={() => setShowCategoryModal(true)}
+                  style={textActionStyle}
+                  title="Kelola kategori"
+                >
+                  <Settings size={13} /> Kategori
+                </button>
+              )}
+              {(activeTab === 'cables' ? cables.length > 0 : markers.length > 0) && (
                 <button
                   type="button"
                   onClick={handleClearAll}
                   style={{ ...textActionStyle, color: '#dc2626' }}
-                  title="Hapus semua titik"
+                  title={
+                    activeTab === 'cables'
+                      ? 'Hapus semua tag kabel'
+                      : 'Hapus semua titik'
+                  }
                 >
                   <Trash2 size={13} /> Reset
                 </button>
@@ -632,10 +1222,191 @@ export default function App() {
             </div>
           </div>
 
-          {/* Marker List */}
+          {/* List */}
           <div style={{ flex: 1, overflowY: 'auto', padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
             {loading ? (
               <div style={emptyStateStyle}>Memuat data survey lokal...</div>
+            ) : activeTab === 'cables' ? (
+              filteredCables.length === 0 ? (
+                <div style={emptyStateStyle}>
+                  <Cable size={28} color="#94a3b8" style={{ marginBottom: 8 }} />
+                  <div style={{ fontWeight: 600, color: '#334155', marginBottom: 4 }}>
+                    {cables.length === 0
+                      ? 'Belum ada tag kabel'
+                      : 'Tidak ada tag kabel yang cocok'}
+                  </div>
+                  <div style={{ fontSize: 12, color: '#64748b' }}>
+                    {cables.length === 0
+                      ? 'Klik "Tambah Kabel" di atas peta lalu klik lokasi di peta, atau gunakan "Tag Kabel di GPS".'
+                      : 'Ubah kata kunci pencarian atau filter kategori/status/tag.'}
+                  </div>
+                </div>
+              ) : (
+                filteredCables.map((c) => {
+                  const cat = cableCatMap.get(c.categoryId);
+                  const isSelected = c.id === selectedCableId;
+                  return (
+                    <div
+                      key={c.id}
+                      onClick={() => handleSelectCable(c.id)}
+                      style={{
+                        padding: '10px 12px',
+                        borderRadius: 10,
+                        border: isSelected
+                          ? '1.5px solid #2563eb'
+                          : '1px solid #e2e8f0',
+                        background: isSelected ? '#eff6ff' : '#ffffff',
+                        cursor: 'pointer',
+                        transition: 'border-color 0.15s',
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'flex-start',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                          <span
+                            style={{
+                              fontSize: 10.5,
+                              fontWeight: 800,
+                              padding: '2px 6px',
+                              borderRadius: 6,
+                              background: c.color,
+                              color: '#ffffff',
+                              flexShrink: 0,
+                            }}
+                          >
+                            {cat?.name ?? c.categoryId.toUpperCase()}
+                          </span>
+                          <span
+                            style={{
+                              fontWeight: 600,
+                              fontSize: 13.5,
+                              color: '#0f172a',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {c.title}
+                          </span>
+                        </div>
+                        <span
+                          style={{
+                            fontSize: 10.5,
+                            fontWeight: 600,
+                            padding: '2px 7px',
+                            borderRadius: 9999,
+                            background: `${STATUS_COLORS[c.status]}1a`,
+                            color: STATUS_COLORS[c.status],
+                            flexShrink: 0,
+                          }}
+                        >
+                          {STATUS_LABELS[c.status]}
+                        </span>
+                      </div>
+
+                      {(c.length || c.startPoint || c.endPoint) && (
+                        <div
+                          style={{
+                            fontSize: 12,
+                            color: '#334155',
+                            marginTop: 5,
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 8,
+                            flexWrap: 'wrap',
+                            fontWeight: 500,
+                          }}
+                        >
+                          {c.length && (
+                            <span
+                              style={{
+                                background: '#f1f5f9',
+                                padding: '1px 6px',
+                                borderRadius: 5,
+                                fontWeight: 700,
+                                color: '#0f172a',
+                              }}
+                            >
+                              {c.length} m
+                            </span>
+                          )}
+                          {(c.startPoint || c.endPoint) && (
+                            <span>
+                              {c.startPoint || '—'} &rarr; {c.endPoint || '—'}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      <div
+                        style={{
+                          fontSize: 11.5,
+                          color: '#64748b',
+                          marginTop: 4,
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 8,
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <span
+                          style={{
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                            maxWidth: 210,
+                          }}
+                        >
+                          {c.location || `${c.lat.toFixed(5)}, ${c.lng.toFixed(5)}`}
+                        </span>
+                        {c.photos.length > 0 && (
+                          <>
+                            <span>•</span>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                              <Camera size={11} /> {c.photos.length}
+                            </span>
+                          </>
+                        )}
+                      </div>
+
+                      {c.tags.length > 0 && (
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            gap: 4,
+                            marginTop: 6,
+                          }}
+                        >
+                          {c.tags.map((t) => (
+                            <span
+                              key={t}
+                              style={{
+                                fontSize: 11,
+                                padding: '1px 6px',
+                                borderRadius: 9999,
+                                background: '#f1f5f9',
+                                color: '#334155',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 3,
+                              }}
+                            >
+                              <Tag size={10} /> {t}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )
             ) : filteredMarkers.length === 0 ? (
               <div style={emptyStateStyle}>
                 <MapPin size={28} color="#94a3b8" style={{ marginBottom: 8 }} />
@@ -804,7 +1575,11 @@ export default function App() {
                   borderColor: '#0f172a',
                 }}
               >
-                <Download size={14} /> Ekspor ({filteredMarkers.length})
+                <Download size={14} /> Ekspor (
+                {activeTab === 'cables'
+                  ? filteredCables.length
+                  : filteredMarkers.length}
+                )
               </button>
 
               {showExportMenu && (
@@ -883,7 +1658,7 @@ export default function App() {
                 onClick={() => setSidebarOpen(true)}
                 style={toolbarBtnStyle(false)}
               >
-                <Menu size={16} /> Daftar ({markers.length})
+                <Menu size={16} /> Daftar ({markers.length + cables.length})
               </button>
             )}
 
@@ -901,11 +1676,17 @@ export default function App() {
               type="button"
               onClick={() => setAddMode((prev) => !prev)}
               style={toolbarBtnStyle(addMode)}
-              title="Tambah Titik (Klik Peta)"
+              title={
+                activeTab === 'cables'
+                  ? 'Tambah Kabel (Klik Peta)'
+                  : 'Tambah Titik (Klik Peta)'
+              }
             >
               <Plus size={16} />{' '}
               <span className="toolbar-btn-label-hide-mobile">
-                Tambah Titik (Klik Peta)
+                {activeTab === 'cables'
+                  ? 'Tambah Kabel (Klik Peta)'
+                  : 'Tambah Titik (Klik Peta)'}
               </span>
             </button>
 
@@ -923,10 +1704,26 @@ export default function App() {
               type="button"
               onClick={() => handleLocateMe(true)}
               style={toolbarBtnStyle(false)}
-              title="Buat titik survey langsung di koordinat GPS saat ini"
+              title={
+                activeTab === 'cables'
+                  ? 'Buat tag kabel langsung di koordinat GPS saat ini'
+                  : 'Buat titik survey langsung di koordinat GPS saat ini'
+              }
             >
               <Navigation size={15} />{' '}
-              <span className="toolbar-btn-label-hide-mobile">Tag di GPS</span>
+              <span className="toolbar-btn-label-hide-mobile">
+                {activeTab === 'cables' ? 'Tag Kabel di GPS' : 'Tag di GPS'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowSyncModal(true)}
+              style={toolbarBtnStyle(false)}
+              title="Simpan / Sinkronisasi ke Database, Google Drive, atau Nextcloud"
+            >
+              <Cloud size={15} />{' '}
+              <span className="toolbar-btn-label-hide-mobile">Cloud / DB</span>
             </button>
           </div>
 
@@ -994,8 +1791,17 @@ export default function App() {
               gap: 8,
             }}
           >
-            <MapPin size={14} color="#60a5fa" />
-            Klik di mana saja pada peta untuk menempatkan titik survey baru
+            {activeTab === 'cables' ? (
+              <>
+                <Cable size={14} color="#60a5fa" />
+                Klik di mana saja pada peta untuk menempatkan tag kabel baru
+              </>
+            ) : (
+              <>
+                <MapPin size={14} color="#60a5fa" />
+                Klik di mana saja pada peta untuk menempatkan titik survey baru
+              </>
+            )}
             <button
               type="button"
               onClick={() => setAddMode(false)}
@@ -1016,14 +1822,19 @@ export default function App() {
 
         <SurveyMap
           markers={filteredMarkers}
+          cables={filteredCables}
           selectedMarkerId={selectedMarkerId}
+          selectedCableId={selectedCableId}
           userLocation={userLocation}
+          initialCenter={initialCenter}
           addMode={addMode}
           baseMap={baseMap}
           flyToTarget={flyToTarget}
           onMapClick={handleMapClick}
           onSelectMarker={handleSelectMarker}
           onMarkerDragEnd={handleMarkerDragEnd}
+          onSelectCable={handleSelectCable}
+          onCableDragEnd={handleCableDragEnd}
         />
 
         {/* GPS Accuracy Indicator */}
@@ -1163,6 +1974,23 @@ export default function App() {
         />
       )}
 
+      {/* Right Drawer for Create / Edit Cable */}
+      {activeCable && (
+        <CableDrawer
+          key={activeCable.id}
+          cable={activeCable}
+          isNew={Boolean(draftCable)}
+          allKnownTags={allKnownTags}
+          poleTitles={poleTitles}
+          onSave={handleSaveCable}
+          onDelete={handleDeleteCable}
+          onClose={() => {
+            setDraftCable(null);
+            setSelectedCableId(null);
+          }}
+        />
+      )}
+
       {/* Category Modal */}
       {showCategoryModal && (
         <CategoryModal
@@ -1170,6 +1998,18 @@ export default function App() {
           onAdd={handleAddCategory}
           onDelete={handleDeleteCategory}
           onClose={() => setShowCategoryModal(false)}
+        />
+      )}
+
+      {/* Cloud & Database Sync Modal */}
+      {showSyncModal && (
+        <SyncModal
+          markers={markers}
+          cables={cables}
+          categories={categories}
+          onMergeRemoteData={handleMergeRemoteData}
+          onAutoSyncChange={setFirebaseAutoSync}
+          onClose={() => setShowSyncModal(false)}
         />
       )}
     </div>

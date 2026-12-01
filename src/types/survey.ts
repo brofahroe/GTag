@@ -44,6 +44,63 @@ export interface UserLocation {
   timestamp: number;
 }
 
+export type ActiveTab = 'markers' | 'cables';
+
+export interface CableTag {
+  id: string;
+  title: string;
+  categoryId: string;
+  color: string;
+  length: string;
+  startPoint: string;
+  endPoint: string;
+  location: string;
+  lat: number;
+  lng: number;
+  status: SurveyStatus;
+  surveyor: string;
+  tags: string[];
+  description: string;
+  photos: PhotoAttachment[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const DEFAULT_CABLE_CATEGORIES: SurveyCategory[] = [
+  { id: 'c24', name: 'C24', color: '#2563eb' },
+  { id: 'c36', name: 'C36', color: '#0891b2' },
+  { id: 'c48', name: 'C48', color: '#059669' },
+  { id: 'c96', name: 'C96', color: '#d97706' },
+  { id: 'c144', name: 'C144', color: '#dc2626' },
+];
+
+export type SyncProviderTab = 'database' | 'nextcloud' | 'gdrive';
+
+export interface SyncSettings {
+  databaseMode: 'firebase' | 'supabase' | 'rest';
+  firebaseAutoSync: boolean;
+  supabaseUrl: string;
+  supabaseAnonKey: string;
+  restEndpoint: string;
+  restAuthToken: string;
+  nextcloudUrl: string;
+  nextcloudUsername: string;
+  nextcloudPassword: string;
+  nextcloudPath: string;
+  gdriveMode: 'oauth' | 'apps_script';
+  gdriveClientId: string;
+  gdriveFileName: string;
+  gdriveAppsScriptUrl: string;
+}
+
+export interface SyncPayload {
+  version: number;
+  exportedAt: string;
+  markers: SurveyMarker[];
+  cables: CableTag[];
+  categories: SurveyCategory[];
+}
+
 export const STATUS_LABELS: Record<SurveyStatus, string> = {
   pending: 'Perlu Verifikasi',
   verified: 'Terverifikasi',

@@ -1,17 +1,34 @@
 import { useEffect, useRef } from 'react';
 import L from 'leaflet';
-import type { BaseMapType, SurveyMarker, UserLocation } from '../types/survey';
+import {
+  DEFAULT_CABLE_CATEGORIES,
+  type BaseMapType,
+  type CableTag,
+  type SurveyMarker,
+  type UserLocation,
+} from '../types/survey';
 
 interface SurveyMapProps {
   markers: SurveyMarker[];
+  cables: CableTag[];
   selectedMarkerId: string | null;
+  selectedCableId: string | null;
   userLocation: UserLocation | null;
+  initialCenter?: [number, number];
   addMode: boolean;
   baseMap: BaseMapType;
-  flyToTarget: { lat: number; lng: number; zoom?: number; ts: number } | null;
+  flyToTarget: {
+    lat: number;
+    lng: number;
+    zoom?: number;
+    instant?: boolean;
+    ts: number;
+  } | null;
   onMapClick: (lat: number, lng: number) => void;
   onSelectMarker: (id: string) => void;
   onMarkerDragEnd: (id: string, lat: number, lng: number) => void;
+  onSelectCable: (id: string) => void;
+  onCableDragEnd: (id: string, lat: number, lng: number) => void;
 }
 
 const DEFAULT_ZOOM = 18; // ~50 m scale bar
@@ -63,6 +80,42 @@ function createPinIcon(color: string, isSelected: boolean): L.DivIcon {
   });
 }
 
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function createCableIcon(
+  label: string,
+  color: string,
+  isSelected: boolean,
+): L.DivIcon {
+  const border = isSelected ? '2.5px solid #0f172a' : '2px solid #ffffff';
+  const scale = isSelected ? 'transform:scale(1.12);' : '';
+  const shadow = isSelected
+    ? 'box-shadow:0 4px 12px rgba(15,23,42,0.45);'
+    : 'box-shadow:0 2px 6px rgba(15,23,42,0.32);';
+
+  const html = `
+    <div style="display:flex;flex-direction:column;align-items:center;${scale}transition:transform 0.15s ease;">
+      <div style="background:${color};color:#ffffff;border:${border};${shadow}border-radius:7px;padding:2px 7px;font-size:10.5px;font-weight:800;letter-spacing:0.02em;white-space:nowrap;line-height:1.3;">
+        ${escapeHtml(label)}
+      </div>
+      <div style="width:0;height:0;border-left:5px solid transparent;border-right:5px solid transparent;border-top:6px solid ${isSelected ? '#0f172a' : color};margin-top:-1px;"></div>
+    </div>
+  `;
+
+  return L.divIcon({
+    className: 'custom-pin-wrapper',
+    html,
+    iconSize: [46, 26],
+    iconAnchor: [23, 25],
+    popupAnchor: [0, -24],
+  });
+}
+
 function createUserLocationIcon(): L.DivIcon {
   return L.divIcon({
     className: 'gps-location-wrapper',
@@ -79,36 +132,55 @@ function formatAccuracy(accuracy: number): string {
 
 export function SurveyMap({
   markers,
+  cables,
   selectedMarkerId,
+  selectedCableId,
   userLocation,
+  initialCenter,
   addMode,
   baseMap,
   flyToTarget,
   onMapClick,
   onSelectMarker,
   onMarkerDragEnd,
+  onSelectCable,
+  onCableDragEnd,
 }: SurveyMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
   const markerLayerRef = useRef<L.LayerGroup | null>(null);
+  const cableLayerRef = useRef<L.LayerGroup | null>(null);
   const userLocationLayerRef = useRef<L.LayerGroup | null>(null);
+  const initialCenterRef = useRef<[number, number]>(
+    initialCenter ?? [-6.2, 106.816666],
+  );
 
   const onMapClickRef = useRef(onMapClick);
   const onSelectMarkerRef = useRef(onSelectMarker);
   const onMarkerDragEndRef = useRef(onMarkerDragEnd);
+  const onSelectCableRef = useRef(onSelectCable);
+  const onCableDragEndRef = useRef(onCableDragEnd);
 
   useEffect(() => {
     onMapClickRef.current = onMapClick;
     onSelectMarkerRef.current = onSelectMarker;
     onMarkerDragEndRef.current = onMarkerDragEnd;
-  }, [onMapClick, onSelectMarker, onMarkerDragEnd]);
+    onSelectCableRef.current = onSelectCable;
+    onCableDragEndRef.current = onCableDragEnd;
+  }, [
+    onMapClick,
+    onSelectMarker,
+    onMarkerDragEnd,
+    onSelectCable,
+    onCableDragEnd,
+  ]);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
     const map = L.map(containerRef.current, {
-      center: [-6.2, 106.816666], // Jakarta default
+      center: initialCenterRef.current,
       zoom: DEFAULT_ZOOM,
       zoomControl: false,
     });
@@ -118,6 +190,7 @@ export function SurveyMap({
 
     const userLayerGroup = L.layerGroup().addTo(map);
     const layerGroup = L.layerGroup().addTo(map);
+    const cableGroup = L.layerGroup().addTo(map);
 
     map.on('click', (e: L.LeafletMouseEvent) => {
       onMapClickRef.current(e.latlng.lat, e.latlng.lng);
@@ -126,12 +199,14 @@ export function SurveyMap({
     mapRef.current = map;
     userLocationLayerRef.current = userLayerGroup;
     markerLayerRef.current = layerGroup;
+    cableLayerRef.current = cableGroup;
 
     return () => {
       map.remove();
       mapRef.current = null;
       userLocationLayerRef.current = null;
       markerLayerRef.current = null;
+      cableLayerRef.current = null;
       tileLayerRef.current = null;
     };
   }, []);
@@ -166,13 +241,16 @@ export function SurveyMap({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !flyToTarget) return;
-    map.flyTo(
-      [flyToTarget.lat, flyToTarget.lng],
-      flyToTarget.zoom ?? Math.max(map.getZoom(), DEFAULT_ZOOM),
-      {
+    const targetZoom = flyToTarget.zoom ?? Math.max(map.getZoom(), DEFAULT_ZOOM);
+    if (flyToTarget.instant) {
+      map.setView([flyToTarget.lat, flyToTarget.lng], targetZoom, {
+        animate: false,
+      });
+    } else {
+      map.flyTo([flyToTarget.lat, flyToTarget.lng], targetZoom, {
         duration: 0.7,
-      },
-    );
+      });
+    }
   }, [flyToTarget]);
 
   useEffect(() => {
@@ -207,6 +285,49 @@ export function SurveyMap({
       leafletMarker.addTo(layerGroup);
     }
   }, [markers, selectedMarkerId]);
+
+  useEffect(() => {
+    const cableLayer = cableLayerRef.current;
+    if (!cableLayer) return;
+
+    cableLayer.clearLayers();
+    const catNameMap = new Map(
+      DEFAULT_CABLE_CATEGORIES.map((c) => [c.id, c.name]),
+    );
+
+    for (const c of cables) {
+      const isSelected = c.id === selectedCableId;
+      const catLabel = catNameMap.get(c.categoryId) ?? c.categoryId.toUpperCase();
+      const leafletCable = L.marker([c.lat, c.lng], {
+        icon: createCableIcon(catLabel, c.color, isSelected),
+        draggable: isSelected,
+        zIndexOffset: isSelected ? 1050 : 100,
+      });
+
+      const routeLine =
+        c.startPoint || c.endPoint
+          ? `<div style="font-size:11px;color:#475569;">${escapeHtml(c.startPoint || '?')} &rarr; ${escapeHtml(c.endPoint || '?')}</div>`
+          : '';
+      const lenLabel = c.length ? ` • ${escapeHtml(c.length)} m` : '';
+
+      leafletCable.bindTooltip(
+        `<div style="font-weight:700;font-size:12px;">${escapeHtml(c.title)} (${escapeHtml(catLabel)}${lenLabel})</div>${routeLine}`,
+        { direction: 'top', offset: [0, -24] },
+      );
+
+      leafletCable.on('click', (e) => {
+        L.DomEvent.stopPropagation(e);
+        onSelectCableRef.current(c.id);
+      });
+
+      leafletCable.on('dragend', () => {
+        const pos = leafletCable.getLatLng();
+        onCableDragEndRef.current(c.id, pos.lat, pos.lng);
+      });
+
+      leafletCable.addTo(cableLayer);
+    }
+  }, [cables, selectedCableId]);
 
   useEffect(() => {
     const userLayer = userLocationLayerRef.current;

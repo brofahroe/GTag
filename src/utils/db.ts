@@ -1,12 +1,13 @@
 import { openDB, type IDBPDatabase } from 'idb';
 import {
   DEFAULT_CATEGORIES,
+  type CableTag,
   type SurveyCategory,
   type SurveyMarker,
 } from '../types/survey';
 
 const DB_NAME = 'gtag-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 interface GTagDB {
   markers: {
@@ -16,6 +17,10 @@ interface GTagDB {
   categories: {
     key: string;
     value: SurveyCategory;
+  };
+  cables: {
+    key: string;
+    value: CableTag;
   };
 }
 
@@ -30,6 +35,9 @@ function getDB(): Promise<IDBPDatabase<GTagDB>> {
         }
         if (!db.objectStoreNames.contains('categories')) {
           db.createObjectStore('categories', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('cables')) {
+          db.createObjectStore('cables', { keyPath: 'id' });
         }
       },
     });
@@ -113,4 +121,36 @@ export async function saveCategory(category: SurveyCategory): Promise<void> {
 export async function deleteCategory(id: string): Promise<void> {
   const db = await getDB();
   await db.delete('categories', id);
+}
+
+export async function getAllCables(): Promise<CableTag[]> {
+  const db = await getDB();
+  const items = await db.getAll('cables');
+  return items.sort(
+    (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
+  );
+}
+
+export async function saveCable(cable: CableTag): Promise<void> {
+  const db = await getDB();
+  await db.put('cables', cable);
+}
+
+export async function bulkSaveCables(cables: CableTag[]): Promise<void> {
+  const db = await getDB();
+  const tx = db.transaction('cables', 'readwrite');
+  for (const c of cables) {
+    await tx.store.put(c);
+  }
+  await tx.done;
+}
+
+export async function deleteCable(id: string): Promise<void> {
+  const db = await getDB();
+  await db.delete('cables', id);
+}
+
+export async function clearAllCables(): Promise<void> {
+  const db = await getDB();
+  await db.clear('cables');
 }
