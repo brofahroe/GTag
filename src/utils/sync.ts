@@ -1,5 +1,6 @@
 import type {
   CableTag,
+  ClusterBoundary,
   SurveyCategory,
   SurveyMarker,
   SyncPayload,
@@ -642,12 +643,14 @@ export function buildSyncPayload(
   markers: SurveyMarker[],
   cables: CableTag[],
   categories: SurveyCategory[],
+  clusters: ClusterBoundary[] = [],
 ): SyncPayload {
   return {
-    version: 2,
+    version: 3,
     exportedAt: new Date().toISOString(),
     markers,
     cables,
+    clusters,
     categories,
   };
 }

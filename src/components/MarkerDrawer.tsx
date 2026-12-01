@@ -8,6 +8,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import type { RolePermissions } from '../types/auth';
 import {
   STATUS_LABELS,
   type CustomField,
@@ -22,6 +23,7 @@ interface MarkerDrawerProps {
   isNew: boolean;
   categories: SurveyCategory[];
   allKnownTags: string[];
+  permissions: RolePermissions;
   onSave: (marker: SurveyMarker) => void;
   onDelete: (id: string) => void;
   onClose: () => void;
@@ -82,6 +84,7 @@ export function MarkerDrawer({
   isNew,
   categories,
   allKnownTags,
+  permissions,
   onSave,
   onDelete,
   onClose,
@@ -222,11 +225,29 @@ export function MarkerDrawer({
             gap: 14,
           }}
         >
+          {!permissions.canEditCoreFields && (
+            <div
+              style={{
+                padding: '8px 10px',
+                borderRadius: 8,
+                background: '#ecfeff',
+                border: '1px solid #a5f3fc',
+                color: '#155e75',
+                fontSize: 11.5,
+                lineHeight: 1.4,
+              }}
+            >
+              <strong>Mode Permit:</strong> Anda dapat memperbarui Status
+              Verifikasi, Catatan, Tags, dan Foto dokumentasi.
+            </div>
+          )}
+
           <div>
             <label style={labelStyle}>Judul / Nama Titik *</label>
             <input
               type="text"
               required
+              disabled={!permissions.canEditCoreFields}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="Contoh: NewPole#1"
@@ -240,6 +261,7 @@ export function MarkerDrawer({
               <input
                 type="number"
                 step="any"
+                disabled={!permissions.canEditCoreFields}
                 value={lat}
                 onChange={(e) => setLat(e.target.value)}
                 style={inputStyle}
@@ -250,6 +272,7 @@ export function MarkerDrawer({
               <input
                 type="number"
                 step="any"
+                disabled={!permissions.canEditCoreFields}
                 value={lng}
                 onChange={(e) => setLng(e.target.value)}
                 style={inputStyle}
@@ -257,7 +280,7 @@ export function MarkerDrawer({
             </div>
           </div>
 
-          {!isNew && (
+          {!isNew && permissions.canDragPin && (
             <div style={{ fontSize: 11, color: '#64748b', marginTop: -8 }}>
               Tip: Pin yang sedang dipilih dapat digeser langsung di peta.
             </div>
@@ -267,6 +290,7 @@ export function MarkerDrawer({
             <div>
               <label style={labelStyle}>Kategori</label>
               <select
+                disabled={!permissions.canEditCoreFields}
                 value={categoryId}
                 onChange={(e) => handleCategoryChange(e.target.value)}
                 style={inputStyle}
@@ -285,11 +309,17 @@ export function MarkerDrawer({
                 onChange={(e) => setStatus(e.target.value as SurveyStatus)}
                 style={inputStyle}
               >
-                {Object.entries(STATUS_LABELS).map(([k, label]) => (
-                  <option key={k} value={k}>
-                    {label}
-                  </option>
-                ))}
+                {Object.entries(STATUS_LABELS).map(([k, label]) => {
+                  const locked =
+                    !permissions.canUpdatePermitStatus &&
+                    (k === 'verified' || k === 'archived') &&
+                    status !== k;
+                  return (
+                    <option key={k} value={k} disabled={locked}>
+                      {label}
+                    </option>
+                  );
+                })}
               </select>
             </div>
           </div>
@@ -664,7 +694,7 @@ export function MarkerDrawer({
               <Save size={15} />
               Simpan Titik
             </button>
-            {!isNew && (
+            {!isNew && permissions.canDelete && (
               <button
                 type="button"
                 onClick={() => {

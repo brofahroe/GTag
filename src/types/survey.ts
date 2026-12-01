@@ -44,7 +44,28 @@ export interface UserLocation {
   timestamp: number;
 }
 
-export type ActiveTab = 'markers' | 'cables';
+export type ActiveTab = 'markers' | 'cables' | 'clusters';
+
+export interface GeoPoint {
+  lat: number;
+  lng: number;
+}
+
+export interface ClusterBoundary {
+  id: string;
+  name: string;
+  code: string;
+  color: string;
+  fillOpacity: number;
+  points: GeoPoint[];
+  homepass: string;
+  status: SurveyStatus;
+  surveyor: string;
+  tags: string[];
+  description: string;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface CableTag {
   id: string;
@@ -98,6 +119,7 @@ export interface SyncPayload {
   exportedAt: string;
   markers: SurveyMarker[];
   cables: CableTag[];
+  clusters?: ClusterBoundary[];
   categories: SurveyCategory[];
 }
 

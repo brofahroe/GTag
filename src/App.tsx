@@ -2,23 +2,35 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } f
 import {
   Cable,
   Camera,
+  Check,
   Cloud,
   Crosshair,
   Download,
   Filter,
   Layers,
+  LogOut,
   MapPin,
   Menu,
   MousePointer,
   Navigation,
+  Pentagon,
   Plus,
   Search,
   Settings,
   Tag,
   Trash2,
+  Undo2,
   Upload,
+  Users,
   X,
 } from 'lucide-react';
+import {
+  ROLE_COLORS,
+  ROLE_LABELS,
+  getRolePermissions,
+  type UserProfile,
+  type UserRole,
+} from './types/auth';
 import {
   DEFAULT_CABLE_CATEGORIES,
   STATUS_COLORS,
@@ -26,6 +38,8 @@ import {
   type ActiveTab,
   type BaseMapType,
   type CableTag,
+  type ClusterBoundary,
+  type GeoPoint,
   type SurveyCategory,
   type SurveyMarker,
   type SurveyStatus,
@@ -33,29 +47,39 @@ import {
 } from './types/survey';
 import {
   bulkSaveCables,
+  bulkSaveClusters,
   bulkSaveMarkers,
   clearAllCables,
+  clearAllClusters,
   clearAllMarkers,
   deleteCable,
   deleteCategory,
+  deleteCluster,
   deleteMarker,
   getAllCables,
   getAllCategories,
+  getAllClusters,
   getAllMarkers,
   saveCable,
   saveCategory,
+  saveCluster,
   saveMarker,
 } from './utils/db';
 import {
   exportCablesToCSV,
   exportCablesToGeoJSON,
   exportCablesToKML,
+  exportClustersToCSV,
+  exportClustersToGeoJSON,
+  exportClustersToKML,
   exportToCSV,
   exportToGeoJSON,
   exportToKML,
   importCablesFromCSV,
   importCablesFromGeoJSON,
   importCablesFromKML,
+  importClustersFromGeoJSON,
+  importClustersFromKML,
   importFromCSV,
   importFromGeoJSON,
   importFromKML,
@@ -63,17 +87,35 @@ import {
 } from './utils/io';
 import {
   deleteCableFromFirebase,
+  deleteClusterFromFirebase,
   deleteMarkerFromFirebase,
   pullAllFromFirebase,
   saveCableToFirebase,
+  saveClusterToFirebase,
   saveMarkerToFirebase,
 } from './utils/firebase';
+import {
+  computePolygonAreaSqMeters,
+  formatArea,
+  isPointInPolygon,
+} from './utils/geometry';
+import {
+  consumeGoogleRedirect,
+  ensureUserProfile,
+  loadCachedUserProfile,
+  logoutUser,
+  saveCachedUserProfile,
+  subscribeAuthState,
+} from './utils/auth';
 import { loadSyncSettings } from './utils/sync';
 import { SurveyMap } from './components/SurveyMap';
 import { MarkerDrawer } from './components/MarkerDrawer';
 import { CableDrawer } from './components/CableDrawer';
+import { ClusterDrawer } from './components/ClusterDrawer';
 import { CategoryModal } from './components/CategoryModal';
 import { SyncModal } from './components/SyncModal';
+import { LoginScreen } from './components/LoginScreen';
+import { UsersModal } from './components/UsersModal';
 
 const LAST_LOCATION_STORAGE_KEY = 'gtag-last-location';
 
@@ -122,6 +164,7 @@ function createEmptyMarker(
   lng: number,
   categories: SurveyCategory[],
   existingMarkers: SurveyMarker[],
+  defaultSurveyor = '',
 ): SurveyMarker {
   const defaultCat = categories[0] ?? {
     id: 'np7m2',
@@ -142,7 +185,7 @@ function createEmptyMarker(
     color: defaultCat.color,
     tags: [],
     status: 'pending',
-    surveyor: '',
+    surveyor: defaultSurveyor,
     customFields: [],
     photos: [],
     createdAt: now,
@@ -167,6 +210,7 @@ function createEmptyCable(
   lat: number,
   lng: number,
   existingCables: CableTag[],
+  defaultSurveyor = '',
 ): CableTag {
   const defaultCat = DEFAULT_CABLE_CATEGORIES[0];
   const now = new Date().toISOString();
@@ -185,7 +229,7 @@ function createEmptyCable(
     lat,
     lng,
     status: 'pending',
-    surveyor: '',
+    surveyor: defaultSurveyor,
     tags: [],
     description: '',
     photos: [],
@@ -194,10 +238,158 @@ function createEmptyCable(
   };
 }
 
+function getNextClusterName(existingClusters: ClusterBoundary[]): string {
+  let maxNum = 0;
+  for (const c of existingClusters) {
+    const match = /^Cluster#(\d+)$/i.exec(c.name.trim());
+    if (match) {
+      const n = Number(match[1]);
+      if (n > maxNum) maxNum = n;
+    }
+  }
+  const nextNum = Math.max(maxNum + 1, existingClusters.length + 1);
+  return `Cluster#${nextNum}`;
+}
+
+function createEmptyCluster(
+  points: GeoPoint[],
+  existingClusters: ClusterBoundary[],
+  defaultSurveyor = '',
+): ClusterBoundary {
+  const palette = ['#7c3aed', '#2563eb', '#0891b2', '#059669', '#d97706', '#dc2626'];
+  const color = palette[existingClusters.length % palette.length];
+  const nextNum = existingClusters.length + 1;
+  const now = new Date().toISOString();
+  return {
+    id:
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `cl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    name: getNextClusterName(existingClusters),
+    code: `CL-${String(nextNum).padStart(2, '0')}`,
+    color,
+    fillOpacity: 0.22,
+    points,
+    homepass: '',
+    status: 'pending',
+    surveyor: defaultSurveyor,
+    tags: [],
+    description: '',
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
 export default function App() {
+  const [authLoading, setAuthLoading] = useState(true);
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+
+  useEffect(() => {
+    void consumeGoogleRedirect();
+    const unsubscribe = subscribeAuthState((firebaseUser) => {
+      if (!firebaseUser) {
+        setUserProfile(null);
+        setAuthLoading(false);
+        return;
+      }
+
+      const cached = loadCachedUserProfile(firebaseUser.uid);
+      if (cached) {
+        setUserProfile(cached);
+        setAuthLoading(false);
+      }
+
+      void ensureUserProfile(firebaseUser)
+        .then((profile) => {
+          setUserProfile(profile);
+          setAuthLoading(false);
+        })
+        .catch(() => {
+          setAuthLoading(false);
+        });
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  if (authLoading) {
+    return (
+      <div
+        style={{
+          minHeight: '100dvh',
+          width: '100vw',
+          background: '#0f172a',
+          color: '#ffffff',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 12,
+          fontSize: 14,
+          fontWeight: 500,
+        }}
+      >
+        <div
+          style={{
+            width: 48,
+            height: 48,
+            borderRadius: 14,
+            background: '#2563eb',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <MapPin size={26} color="#ffffff" />
+        </div>
+        <div>Memeriksa sesi login GTag...</div>
+      </div>
+    );
+  }
+
+  if (!userProfile) {
+    return <LoginScreen />;
+  }
+
+  return (
+    <AuthenticatedApp
+      userProfile={userProfile}
+      onProfileRoleChange={(newRole) => {
+        setUserProfile((prev) => {
+          if (!prev) return prev;
+          const updated = { ...prev, role: newRole };
+          saveCachedUserProfile(updated);
+          return updated;
+        });
+      }}
+      onLogout={() => {
+        void logoutUser();
+      }}
+    />
+  );
+}
+
+interface AuthenticatedAppProps {
+  userProfile: UserProfile;
+  onProfileRoleChange: (role: UserRole) => void;
+  onLogout: () => void;
+}
+
+function AuthenticatedApp({
+  userProfile,
+  onProfileRoleChange,
+  onLogout,
+}: AuthenticatedAppProps) {
+  const permissions = useMemo(
+    () => getRolePermissions(userProfile.role),
+    [userProfile.role],
+  );
+  const defaultSurveyorName = userProfile.displayName || userProfile.email;
+
   const [activeTab, setActiveTab] = useState<ActiveTab>('markers');
   const [markers, setMarkers] = useState<SurveyMarker[]>([]);
   const [cables, setCables] = useState<CableTag[]>([]);
+  const [clusters, setClusters] = useState<ClusterBoundary[]>([]);
   const [categories, setCategories] = useState<SurveyCategory[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -214,11 +406,18 @@ export default function App() {
   const [draftMarker, setDraftMarker] = useState<SurveyMarker | null>(null);
   const [selectedCableId, setSelectedCableId] = useState<string | null>(null);
   const [draftCable, setDraftCable] = useState<CableTag | null>(null);
+  const [selectedClusterId, setSelectedClusterId] = useState<string | null>(null);
+  const [draftCluster, setDraftCluster] = useState<ClusterBoundary | null>(null);
+  const [drawingClusterPoints, setDrawingClusterPoints] = useState<GeoPoint[]>([]);
   const [flyToTarget, setFlyToTarget] = useState<{
     lat: number;
     lng: number;
     zoom?: number;
     instant?: boolean;
+    ts: number;
+  } | null>(null);
+  const [fitBoundsTarget, setFitBoundsTarget] = useState<{
+    points: GeoPoint[];
     ts: number;
   } | null>(null);
   const [userLocation, setUserLocation] = useState<UserLocation | null>(null);
@@ -234,6 +433,7 @@ export default function App() {
 
   const [showCategoryModal, setShowCategoryModal] = useState(false);
   const [showSyncModal, setShowSyncModal] = useState(false);
+  const [showUsersModal, setShowUsersModal] = useState(false);
   const [firebaseAutoSync, setFirebaseAutoSync] = useState(
     () => loadSyncSettings().firebaseAutoSync,
   );
@@ -311,15 +511,18 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     async function init() {
-      const [loadedCats, loadedMarkers, loadedCables] = await Promise.all([
-        getAllCategories(),
-        getAllMarkers(),
-        getAllCables(),
-      ]);
+      const [loadedCats, loadedMarkers, loadedCables, loadedClusters] =
+        await Promise.all([
+          getAllCategories(),
+          getAllMarkers(),
+          getAllCables(),
+          getAllClusters(),
+        ]);
       if (cancelled) return;
       setCategories(loadedCats);
       setMarkers(loadedMarkers);
       setCables(loadedCables);
+      setClusters(loadedClusters);
       setLoading(false);
 
       if (loadSyncSettings().firebaseAutoSync && navigator.onLine) {
@@ -382,6 +585,34 @@ export default function App() {
               }
             }
           }
+
+          if (remote.clusters.length > 0) {
+            const mergedMap = new Map(loadedClusters.map((c) => [c.id, c]));
+            const toPersist: ClusterBoundary[] = [];
+            for (const rcl of remote.clusters) {
+              const local = mergedMap.get(rcl.id);
+              if (
+                !local ||
+                new Date(rcl.updatedAt).getTime() >=
+                  new Date(local.updatedAt).getTime()
+              ) {
+                mergedMap.set(rcl.id, rcl);
+                toPersist.push(rcl);
+              }
+            }
+            if (toPersist.length > 0) {
+              await bulkSaveClusters(toPersist);
+              if (!cancelled) {
+                setClusters(
+                  Array.from(mergedMap.values()).sort(
+                    (a, b) =>
+                      new Date(b.updatedAt).getTime() -
+                      new Date(a.updatedAt).getTime(),
+                  ),
+                );
+              }
+            }
+          }
         } catch {
           // Offline or Firestore not yet enabled — keep local IndexedDB data
         }
@@ -405,8 +636,13 @@ export default function App() {
         if (t.trim()) set.add(t.trim());
       }
     }
+    for (const cl of clusters) {
+      for (const t of cl.tags) {
+        if (t.trim()) set.add(t.trim());
+      }
+    }
     return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [markers, cables]);
+  }, [markers, cables, clusters]);
 
   const poleTitles = useMemo(
     () =>
@@ -479,6 +715,27 @@ export default function App() {
     filterTag,
   ]);
 
+  const filteredClusters = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return clusters.filter((cl) => {
+      if (filterStatus !== 'all' && cl.status !== filterStatus) {
+        return false;
+      }
+      if (filterTag !== 'all' && !cl.tags.includes(filterTag)) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        cl.name.toLowerCase().includes(q) ||
+        cl.code.toLowerCase().includes(q) ||
+        cl.homepass.toLowerCase().includes(q) ||
+        cl.surveyor.toLowerCase().includes(q) ||
+        cl.description.toLowerCase().includes(q) ||
+        cl.tags.some((t) => t.toLowerCase().includes(q))
+      );
+    });
+  }, [clusters, searchQuery, filterStatus, filterTag]);
+
   const activeMarker = useMemo(() => {
     if (draftMarker) return draftMarker;
     if (!selectedMarkerId) return null;
@@ -491,21 +748,61 @@ export default function App() {
     return cables.find((c) => c.id === selectedCableId) ?? null;
   }, [draftCable, selectedCableId, cables]);
 
+  const activeCluster = useMemo(() => {
+    if (draftCluster) return draftCluster;
+    if (!selectedClusterId) return null;
+    return clusters.find((c) => c.id === selectedClusterId) ?? null;
+  }, [draftCluster, selectedClusterId, clusters]);
+
   const handleMapClick = (lat: number, lng: number) => {
-    if (!addMode) return;
+    if (!addMode || !permissions.canCreate) return;
+    if (activeTab === 'clusters') {
+      setDrawingClusterPoints((prev) => [...prev, { lat, lng }]);
+      return;
+    }
     if (activeTab === 'cables') {
-      const newCable = createEmptyCable(lat, lng, cables);
+      const newCable = createEmptyCable(lat, lng, cables, defaultSurveyorName);
       setDraftCable(newCable);
       setSelectedCableId(null);
       setDraftMarker(null);
       setSelectedMarkerId(null);
+      setDraftCluster(null);
+      setSelectedClusterId(null);
     } else {
-      const newMarker = createEmptyMarker(lat, lng, categories, markers);
+      const newMarker = createEmptyMarker(
+        lat,
+        lng,
+        categories,
+        markers,
+        defaultSurveyorName,
+      );
       setDraftMarker(newMarker);
       setSelectedMarkerId(null);
       setDraftCable(null);
       setSelectedCableId(null);
+      setDraftCluster(null);
+      setSelectedClusterId(null);
     }
+    setAddMode(false);
+  };
+
+  const handleFinishClusterDrawing = () => {
+    if (drawingClusterPoints.length < 3) {
+      showToast('Klik minimal 3 titik di peta untuk membentuk poligon cluster');
+      return;
+    }
+    const newCluster = createEmptyCluster(
+      drawingClusterPoints,
+      clusters,
+      defaultSurveyorName,
+    );
+    setDraftCluster(newCluster);
+    setSelectedClusterId(null);
+    setDraftMarker(null);
+    setSelectedMarkerId(null);
+    setDraftCable(null);
+    setSelectedCableId(null);
+    setDrawingClusterPoints([]);
     setAddMode(false);
   };
 
@@ -514,6 +811,8 @@ export default function App() {
     setDraftMarker(null);
     setDraftCable(null);
     setSelectedCableId(null);
+    setDraftCluster(null);
+    setSelectedClusterId(null);
     setSelectedMarkerId(id);
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
       setSidebarOpen(false);
@@ -530,6 +829,8 @@ export default function App() {
     setDraftCable(null);
     setDraftMarker(null);
     setSelectedMarkerId(null);
+    setDraftCluster(null);
+    setSelectedClusterId(null);
     setSelectedCableId(id);
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
       setSidebarOpen(false);
@@ -541,20 +842,44 @@ export default function App() {
     }
   };
 
-  const handleSaveMarker = async (saved: SurveyMarker) => {
-    await saveMarker(saved);
-    setMarkers((prev) => {
-      const exists = prev.some((m) => m.id === saved.id);
-      if (exists) {
-        return prev.map((m) => (m.id === saved.id ? saved : m));
-      }
-      return [saved, ...prev];
-    });
+  const handleSelectCluster = (id: string) => {
+    setActiveTab('clusters');
+    setDraftCluster(null);
     setDraftMarker(null);
-    setSelectedMarkerId(saved.id);
-    showToast(`Titik "${saved.title}" disimpan`);
-    if (firebaseAutoSync) {
-      void saveMarkerToFirebase(saved).catch(() => undefined);
+    setSelectedMarkerId(null);
+    setDraftCable(null);
+    setSelectedCableId(null);
+    setSelectedClusterId(id);
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      setSidebarOpen(false);
+    }
+    const found = clusters.find((c) => c.id === id);
+    if (found && found.points.length > 0) {
+      hasCenteredOnInitialLocationRef.current = true;
+      setFitBoundsTarget({ points: found.points, ts: Date.now() });
+    }
+  };
+
+  const handleSaveMarker = async (saved: SurveyMarker) => {
+    try {
+      await saveMarker(saved);
+      setMarkers((prev) => {
+        const exists = prev.some((m) => m.id === saved.id);
+        if (exists) {
+          return prev.map((m) => (m.id === saved.id ? saved : m));
+        }
+        return [saved, ...prev];
+      });
+      setDraftMarker(null);
+      setSelectedMarkerId(null);
+      showToast(`Titik "${saved.title}" disimpan`);
+      if (firebaseAutoSync) {
+        void saveMarkerToFirebase(saved).catch(() => undefined);
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error ? `Gagal menyimpan titik: ${err.message}` : 'Gagal menyimpan titik',
+      );
     }
   };
 
@@ -586,19 +911,25 @@ export default function App() {
   };
 
   const handleSaveCable = async (saved: CableTag) => {
-    await saveCable(saved);
-    setCables((prev) => {
-      const exists = prev.some((c) => c.id === saved.id);
-      if (exists) {
-        return prev.map((c) => (c.id === saved.id ? saved : c));
+    try {
+      await saveCable(saved);
+      setCables((prev) => {
+        const exists = prev.some((c) => c.id === saved.id);
+        if (exists) {
+          return prev.map((c) => (c.id === saved.id ? saved : c));
+        }
+        return [saved, ...prev];
+      });
+      setDraftCable(null);
+      setSelectedCableId(null);
+      showToast(`Tag kabel "${saved.title}" disimpan`);
+      if (firebaseAutoSync) {
+        void saveCableToFirebase(saved).catch(() => undefined);
       }
-      return [saved, ...prev];
-    });
-    setDraftCable(null);
-    setSelectedCableId(saved.id);
-    showToast(`Tag kabel "${saved.title}" disimpan`);
-    if (firebaseAutoSync) {
-      void saveCableToFirebase(saved).catch(() => undefined);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? `Gagal menyimpan kabel: ${err.message}` : 'Gagal menyimpan kabel',
+      );
     }
   };
 
@@ -636,6 +967,66 @@ export default function App() {
     }
   };
 
+  const handleSaveCluster = async (saved: ClusterBoundary) => {
+    try {
+      await saveCluster(saved);
+      setClusters((prev) => {
+        const exists = prev.some((c) => c.id === saved.id);
+        if (exists) {
+          return prev.map((c) => (c.id === saved.id ? saved : c));
+        }
+        return [saved, ...prev];
+      });
+      setDraftCluster(null);
+      setSelectedClusterId(null);
+      showToast(`Cluster "${saved.name}" disimpan`);
+      if (firebaseAutoSync) {
+        void saveClusterToFirebase(saved).catch(() => undefined);
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? `Gagal menyimpan cluster: ${err.message}`
+          : 'Gagal menyimpan cluster',
+      );
+    }
+  };
+
+  const handleDeleteCluster = async (id: string) => {
+    await deleteCluster(id);
+    setClusters((prev) => prev.filter((c) => c.id !== id));
+    if (selectedClusterId === id) setSelectedClusterId(null);
+    showToast('Boundary cluster dihapus');
+    if (firebaseAutoSync) {
+      void deleteClusterFromFirebase(id).catch(() => undefined);
+    }
+  };
+
+  const handleClusterVertexDragEnd = async (
+    clusterId: string,
+    vertexIndex: number,
+    lat: number,
+    lng: number,
+  ) => {
+    const target = clusters.find((c) => c.id === clusterId);
+    if (!target || vertexIndex < 0 || vertexIndex >= target.points.length) {
+      return;
+    }
+    const updated: ClusterBoundary = {
+      ...target,
+      points: target.points.map((pt, idx) =>
+        idx === vertexIndex ? { lat, lng } : pt,
+      ),
+      updatedAt: new Date().toISOString(),
+    };
+    await saveCluster(updated);
+    setClusters((prev) => prev.map((c) => (c.id === clusterId ? updated : c)));
+    showToast('Batas poligon cluster diperbarui');
+    if (firebaseAutoSync) {
+      void saveClusterToFirebase(updated).catch(() => undefined);
+    }
+  };
+
   const handleLocateMe = (dropPin: boolean) => {
     if (!navigator.geolocation) {
       showToast('Browser tidak mendukung GPS/Geolocation');
@@ -659,19 +1050,41 @@ export default function App() {
           zoom: 18,
           ts: Date.now(),
         });
-        if (dropPin) {
-          if (activeTab === 'cables') {
-            setDraftCable(createEmptyCable(latitude, longitude, cables));
+        if (dropPin && permissions.canCreate) {
+          if (activeTab === 'clusters') {
+            setAddMode(true);
+            setDrawingClusterPoints((prev) => [
+              ...prev,
+              { lat: latitude, lng: longitude },
+            ]);
+            showToast('Titik GPS ditambahkan ke poligon cluster');
+          } else if (activeTab === 'cables') {
+            setDraftCable(
+              createEmptyCable(latitude, longitude, cables, defaultSurveyorName),
+            );
             setSelectedCableId(null);
             setDraftMarker(null);
             setSelectedMarkerId(null);
+            setDraftCluster(null);
+            setSelectedClusterId(null);
+            setAddMode(false);
           } else {
-            setDraftMarker(createEmptyMarker(latitude, longitude, categories, markers));
+            setDraftMarker(
+              createEmptyMarker(
+                latitude,
+                longitude,
+                categories,
+                markers,
+                defaultSurveyorName,
+              ),
+            );
             setSelectedMarkerId(null);
             setDraftCable(null);
             setSelectedCableId(null);
+            setDraftCluster(null);
+            setSelectedClusterId(null);
+            setAddMode(false);
           }
-          setAddMode(false);
         }
       },
       (err) => {
@@ -684,6 +1097,37 @@ export default function App() {
   const handleExport = (format: 'geojson' | 'kml' | 'csv') => {
     setShowExportMenu(false);
     const stamp = new Date().toISOString().slice(0, 10);
+
+    if (activeTab === 'clusters') {
+      const target = filteredClusters;
+      if (target.length === 0) {
+        showToast('Tidak ada boundary cluster untuk diekspor');
+        return;
+      }
+      if (format === 'geojson') {
+        triggerDownload(
+          exportClustersToGeoJSON(target),
+          `gtag-clusters-${stamp}.geojson`,
+          'application/geo+json',
+        );
+      } else if (format === 'kml') {
+        triggerDownload(
+          exportClustersToKML(target),
+          `gtag-clusters-${stamp}.kml`,
+          'application/vnd.google-earth.kml+xml',
+        );
+      } else {
+        triggerDownload(
+          exportClustersToCSV(target),
+          `gtag-clusters-${stamp}.csv`,
+          'text/csv;charset=utf-8',
+        );
+      }
+      showToast(
+        `Berhasil ekspor ${target.length} boundary cluster (${format.toUpperCase()})`,
+      );
+      return;
+    }
 
     if (activeTab === 'cables') {
       const target = filteredCables;
@@ -747,6 +1191,31 @@ export default function App() {
     try {
       const text = await file.text();
       const lower = file.name.toLowerCase();
+
+      if (activeTab === 'clusters') {
+        let imported: ClusterBoundary[] = [];
+        if (lower.endsWith('.geojson') || lower.endsWith('.json')) {
+          imported = importClustersFromGeoJSON(text);
+        } else if (lower.endsWith('.kml')) {
+          imported = importClustersFromKML(text);
+        } else {
+          throw new Error('Impor boundary cluster mendukung format .geojson, .json, atau .kml');
+        }
+
+        if (imported.length === 0) {
+          showToast('Tidak ada poligon cluster valid yang ditemukan di file');
+          return;
+        }
+
+        await bulkSaveClusters(imported);
+        setClusters((prev) => [...imported, ...prev]);
+        hasCenteredOnInitialLocationRef.current = true;
+        setFitBoundsTarget({ points: imported[0].points, ts: Date.now() });
+        showToast(
+          `Berhasil impor ${imported.length} boundary cluster dari ${file.name}`,
+        );
+        return;
+      }
 
       if (activeTab === 'cables') {
         let imported: CableTag[] = [];
@@ -822,6 +1291,24 @@ export default function App() {
   };
 
   const handleClearAll = async () => {
+    if (activeTab === 'clusters') {
+      if (clusters.length === 0) return;
+      if (
+        !confirm(
+          `Hapus semua ${clusters.length} boundary cluster dari penyimpanan lokal?`,
+        )
+      ) {
+        return;
+      }
+      await clearAllClusters();
+      setClusters([]);
+      setSelectedClusterId(null);
+      setDraftCluster(null);
+      setDrawingClusterPoints([]);
+      showToast('Semua data boundary cluster dihapus');
+      return;
+    }
+
     if (activeTab === 'cables') {
       if (cables.length === 0) return;
       if (!confirm(`Hapus semua ${cables.length} tag kabel dari penyimpanan lokal?`)) {
@@ -849,6 +1336,7 @@ export default function App() {
   const handleMergeRemoteData = async (remote: {
     markers?: SurveyMarker[];
     cables?: CableTag[];
+    clusters?: ClusterBoundary[];
   }) => {
     if (Array.isArray(remote.markers) && remote.markers.length > 0) {
       await bulkSaveMarkers(remote.markers);
@@ -869,6 +1357,19 @@ export default function App() {
         const merged = new Map(prev.map((c) => [c.id, c]));
         for (const c of remote.cables ?? []) {
           merged.set(c.id, c);
+        }
+        return Array.from(merged.values()).sort(
+          (a, b) =>
+            new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
+        );
+      });
+    }
+    if (Array.isArray(remote.clusters) && remote.clusters.length > 0) {
+      await bulkSaveClusters(remote.clusters);
+      setClusters((prev) => {
+        const merged = new Map(prev.map((cl) => [cl.id, cl]));
+        for (const cl of remote.clusters ?? []) {
+          merged.set(cl.id, cl);
         }
         return Array.from(merged.values()).sort(
           (a, b) =>
@@ -967,13 +1468,138 @@ export default function App() {
             </div>
           </div>
 
-          {/* Primary Tabs: Titik / Pole vs Kabel */}
+          {/* User Profile & Role Strip */}
+          <div
+            style={{
+              padding: '8px 12px',
+              background: '#1e293b',
+              color: '#f8fafc',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              borderBottom: '1px solid #334155',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                minWidth: 0,
+              }}
+            >
+              {userProfile.photoURL ? (
+                <img
+                  src={userProfile.photoURL}
+                  alt={userProfile.displayName}
+                  referrerPolicy="no-referrer"
+                  style={{
+                    width: 28,
+                    height: 28,
+                    borderRadius: '50%',
+                    objectFit: 'cover',
+                    border: `2px solid ${ROLE_COLORS[userProfile.role]}`,
+                    flexShrink: 0,
+                  }}
+                />
+              ) : (
+                <div
+                  style={{
+                    width: 28,
+                    height: 28,
+                    borderRadius: '50%',
+                    background: ROLE_COLORS[userProfile.role],
+                    color: '#ffffff',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
+                  }}
+                >
+                  {userProfile.displayName.slice(0, 1).toUpperCase()}
+                </div>
+              )}
+              <div style={{ minWidth: 0 }}>
+                <div
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 600,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {userProfile.displayName}
+                </div>
+                <span
+                  style={{
+                    display: 'inline-block',
+                    fontSize: 10,
+                    fontWeight: 700,
+                    padding: '1px 7px',
+                    borderRadius: 9999,
+                    background: ROLE_COLORS[userProfile.role],
+                    color: '#ffffff',
+                    marginTop: 1,
+                  }}
+                >
+                  {ROLE_LABELS[userProfile.role]}
+                </span>
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+              {permissions.canManageUsers && (
+                <button
+                  type="button"
+                  onClick={() => setShowUsersModal(true)}
+                  title="Kelola Pengguna & Role"
+                  style={{
+                    background: 'rgba(167,139,250,0.2)',
+                    border: '1px solid rgba(167,139,250,0.45)',
+                    color: '#ddd6fe',
+                    cursor: 'pointer',
+                    padding: '4px 7px',
+                    borderRadius: 6,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    fontSize: 11,
+                    fontWeight: 600,
+                  }}
+                >
+                  <Users size={12} /> Role
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onLogout}
+                title="Keluar dari akun"
+                style={{
+                  background: 'rgba(239,68,68,0.16)',
+                  border: '1px solid rgba(248,113,113,0.4)',
+                  color: '#fca5a5',
+                  cursor: 'pointer',
+                  padding: '4px 6px',
+                  borderRadius: 6,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                }}
+              >
+                <LogOut size={13} />
+              </button>
+            </div>
+          </div>
+
+          {/* Primary Tabs: Titik / Pole vs Kabel vs Cluster */}
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: '1fr 1fr',
-              gap: 6,
-              padding: '8px 12px',
+              gridTemplateColumns: '1fr 1fr 1fr',
+              gap: 5,
+              padding: '8px 10px',
               background: '#f1f5f9',
               borderBottom: '1px solid #e2e8f0',
             }}
@@ -982,14 +1608,15 @@ export default function App() {
               type="button"
               onClick={() => {
                 setActiveTab('markers');
+                setDrawingClusterPoints([]);
                 setShowExportMenu(false);
               }}
               style={{
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                gap: 6,
-                padding: '7px 10px',
+                gap: 4,
+                padding: '7px 6px',
                 borderRadius: 8,
                 border:
                   activeTab === 'markers'
@@ -998,7 +1625,7 @@ export default function App() {
                 background: activeTab === 'markers' ? '#ffffff' : 'transparent',
                 color: activeTab === 'markers' ? '#2563eb' : '#475569',
                 fontWeight: 700,
-                fontSize: 12.5,
+                fontSize: 12,
                 cursor: 'pointer',
                 boxShadow:
                   activeTab === 'markers'
@@ -1006,20 +1633,21 @@ export default function App() {
                     : 'none',
               }}
             >
-              <MapPin size={14} /> Titik ({markers.length})
+              <MapPin size={13} /> Titik ({markers.length})
             </button>
             <button
               type="button"
               onClick={() => {
                 setActiveTab('cables');
+                setDrawingClusterPoints([]);
                 setShowExportMenu(false);
               }}
               style={{
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                gap: 6,
-                padding: '7px 10px',
+                gap: 4,
+                padding: '7px 6px',
                 borderRadius: 8,
                 border:
                   activeTab === 'cables'
@@ -1028,7 +1656,7 @@ export default function App() {
                 background: activeTab === 'cables' ? '#ffffff' : 'transparent',
                 color: activeTab === 'cables' ? '#2563eb' : '#475569',
                 fontWeight: 700,
-                fontSize: 12.5,
+                fontSize: 12,
                 cursor: 'pointer',
                 boxShadow:
                   activeTab === 'cables'
@@ -1036,7 +1664,37 @@ export default function App() {
                     : 'none',
               }}
             >
-              <Cable size={14} /> Kabel ({cables.length})
+              <Cable size={13} /> Kabel ({cables.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('clusters');
+                setShowExportMenu(false);
+              }}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 4,
+                padding: '7px 6px',
+                borderRadius: 8,
+                border:
+                  activeTab === 'clusters'
+                    ? '1px solid #7c3aed'
+                    : '1px solid transparent',
+                background: activeTab === 'clusters' ? '#ffffff' : 'transparent',
+                color: activeTab === 'clusters' ? '#7c3aed' : '#475569',
+                fontWeight: 700,
+                fontSize: 12,
+                cursor: 'pointer',
+                boxShadow:
+                  activeTab === 'clusters'
+                    ? '0 1px 3px rgba(15,23,42,0.08)'
+                    : 'none',
+              }}
+            >
+              <Pentagon size={13} /> Cluster ({clusters.length})
             </button>
           </div>
 
@@ -1062,9 +1720,11 @@ export default function App() {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={
-                  activeTab === 'cables'
-                    ? 'Cari kabel, C24-C144, start, end, lokasi...'
-                    : 'Cari judul, tag, surveyor, atribut...'
+                  activeTab === 'clusters'
+                    ? 'Cari nama cluster, kode, homepass, tag...'
+                    : activeTab === 'cables'
+                      ? 'Cari kabel, C24-C144, start, end, lokasi...'
+                      : 'Cari judul, tag, surveyor, atribut...'
                 }
                 style={{
                   width: '100%',
@@ -1094,7 +1754,13 @@ export default function App() {
               )}
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: activeTab === 'clusters' ? '1fr' : '1fr 1fr',
+                gap: 6,
+              }}
+            >
               {activeTab === 'cables' ? (
                 <select
                   value={filterCableCategory}
@@ -1108,7 +1774,7 @@ export default function App() {
                     </option>
                   ))}
                 </select>
-              ) : (
+              ) : activeTab === 'markers' ? (
                 <select
                   value={filterCategory}
                   onChange={(e) => setFilterCategory(e.target.value)}
@@ -1121,7 +1787,7 @@ export default function App() {
                     </option>
                   ))}
                 </select>
-              )}
+              ) : null}
 
               <select
                 value={filterStatus}
@@ -1183,7 +1849,12 @@ export default function App() {
               color: '#475569',
             }}
           >
-            {activeTab === 'cables' ? (
+            {activeTab === 'clusters' ? (
+              <span>
+                Menampilkan <strong>{filteredClusters.length}</strong> dari{' '}
+                <strong>{clusters.length}</strong> cluster
+              </span>
+            ) : activeTab === 'cables' ? (
               <span>
                 Menampilkan <strong>{filteredCables.length}</strong> dari{' '}
                 <strong>{cables.length}</strong> kabel
@@ -1195,7 +1866,7 @@ export default function App() {
               </span>
             )}
             <div style={{ display: 'flex', gap: 8 }}>
-              {activeTab === 'markers' && (
+              {activeTab === 'markers' && permissions.canManageCategories && (
                 <button
                   type="button"
                   onClick={() => setShowCategoryModal(true)}
@@ -1205,15 +1876,22 @@ export default function App() {
                   <Settings size={13} /> Kategori
                 </button>
               )}
-              {(activeTab === 'cables' ? cables.length > 0 : markers.length > 0) && (
+              {permissions.canResetAll &&
+                (activeTab === 'clusters'
+                  ? clusters.length > 0
+                  : activeTab === 'cables'
+                    ? cables.length > 0
+                    : markers.length > 0) && (
                 <button
                   type="button"
                   onClick={handleClearAll}
                   style={{ ...textActionStyle, color: '#dc2626' }}
                   title={
-                    activeTab === 'cables'
-                      ? 'Hapus semua tag kabel'
-                      : 'Hapus semua titik'
+                    activeTab === 'clusters'
+                      ? 'Hapus semua boundary cluster'
+                      : activeTab === 'cables'
+                        ? 'Hapus semua tag kabel'
+                        : 'Hapus semua titik'
                   }
                 >
                   <Trash2 size={13} /> Reset
@@ -1226,6 +1904,178 @@ export default function App() {
           <div style={{ flex: 1, overflowY: 'auto', padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
             {loading ? (
               <div style={emptyStateStyle}>Memuat data survey lokal...</div>
+            ) : activeTab === 'clusters' ? (
+              filteredClusters.length === 0 ? (
+                <div style={emptyStateStyle}>
+                  <Pentagon size={28} color="#94a3b8" style={{ marginBottom: 8 }} />
+                  <div style={{ fontWeight: 600, color: '#334155', marginBottom: 4 }}>
+                    {clusters.length === 0
+                      ? 'Belum ada boundary cluster'
+                      : 'Tidak ada cluster yang cocok'}
+                  </div>
+                  <div style={{ fontSize: 12, color: '#64748b' }}>
+                    {clusters.length === 0
+                      ? 'Klik "Gambar Cluster" di atas peta lalu klik minimal 3 titik batas wilayah untuk membuat poligon boundary.'
+                      : 'Ubah kata kunci pencarian atau filter status/tag.'}
+                  </div>
+                </div>
+              ) : (
+                filteredClusters.map((cl) => {
+                  const isSelected = cl.id === selectedClusterId;
+                  const areaStr = formatArea(computePolygonAreaSqMeters(cl.points));
+                  const insideMarkers = markers.filter((m) =>
+                    isPointInPolygon({ lat: m.lat, lng: m.lng }, cl.points),
+                  ).length;
+                  const insideCables = cables.filter((c) =>
+                    isPointInPolygon({ lat: c.lat, lng: c.lng }, cl.points),
+                  ).length;
+
+                  return (
+                    <div
+                      key={cl.id}
+                      onClick={() => handleSelectCluster(cl.id)}
+                      style={{
+                        padding: '10px 12px',
+                        borderRadius: 10,
+                        border: isSelected
+                          ? `1.5px solid ${cl.color}`
+                          : '1px solid #e2e8f0',
+                        background: isSelected ? '#f5f3ff' : '#ffffff',
+                        cursor: 'pointer',
+                        transition: 'border-color 0.15s',
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'flex-start',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                          <span
+                            style={{
+                              width: 12,
+                              height: 12,
+                              borderRadius: 3,
+                              background: `${cl.color}40`,
+                              border: `2px solid ${cl.color}`,
+                              flexShrink: 0,
+                            }}
+                          />
+                          <span
+                            style={{
+                              fontWeight: 600,
+                              fontSize: 13.5,
+                              color: '#0f172a',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {cl.name}
+                          </span>
+                        </div>
+                        <span
+                          style={{
+                            fontSize: 10.5,
+                            fontWeight: 600,
+                            padding: '2px 7px',
+                            borderRadius: 9999,
+                            background: `${STATUS_COLORS[cl.status]}1a`,
+                            color: STATUS_COLORS[cl.status],
+                            flexShrink: 0,
+                          }}
+                        >
+                          {STATUS_LABELS[cl.status]}
+                        </span>
+                      </div>
+
+                      <div
+                        style={{
+                          fontSize: 11.5,
+                          color: '#334155',
+                          marginTop: 5,
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          flexWrap: 'wrap',
+                          fontWeight: 500,
+                        }}
+                      >
+                        {cl.code && (
+                          <span
+                            style={{
+                              background: '#f1f5f9',
+                              padding: '1px 6px',
+                              borderRadius: 5,
+                              fontWeight: 700,
+                              color: '#0f172a',
+                            }}
+                          >
+                            {cl.code}
+                          </span>
+                        )}
+                        <span>{areaStr}</span>
+                        {cl.homepass && (
+                          <>
+                            <span>•</span>
+                            <span>{cl.homepass} HP</span>
+                          </>
+                        )}
+                      </div>
+
+                      <div
+                        style={{
+                          fontSize: 11.5,
+                          color: '#64748b',
+                          marginTop: 4,
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <span>{cl.points.length} titik sudut</span>
+                        <span>•</span>
+                        <span>
+                          {insideMarkers} Titik, {insideCables} Kabel
+                        </span>
+                      </div>
+
+                      {cl.tags.length > 0 && (
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            gap: 4,
+                            marginTop: 6,
+                          }}
+                        >
+                          {cl.tags.map((t) => (
+                            <span
+                              key={t}
+                              style={{
+                                fontSize: 11,
+                                padding: '1px 6px',
+                                borderRadius: 9999,
+                                background: '#f1f5f9',
+                                color: '#334155',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 3,
+                              }}
+                            >
+                              <Tag size={10} /> {t}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )
             ) : activeTab === 'cables' ? (
               filteredCables.length === 0 ? (
                 <div style={emptyStateStyle}>
@@ -1548,20 +2398,24 @@ export default function App() {
               position: 'relative',
             }}
           >
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".geojson,.json,.kml,.csv"
-              onChange={handleImportFile}
-              style={{ display: 'none' }}
-            />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              style={footerBtnStyle}
-            >
-              <Upload size={14} /> Impor
-            </button>
+            {permissions.canImport && (
+              <>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".geojson,.json,.kml,.csv"
+                  onChange={handleImportFile}
+                  style={{ display: 'none' }}
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  style={footerBtnStyle}
+                >
+                  <Upload size={14} /> Impor
+                </button>
+              </>
+            )}
 
             <div style={{ flex: 1, position: 'relative' }}>
               <button
@@ -1576,9 +2430,11 @@ export default function App() {
                 }}
               >
                 <Download size={14} /> Ekspor (
-                {activeTab === 'cables'
-                  ? filteredCables.length
-                  : filteredMarkers.length}
+                {activeTab === 'clusters'
+                  ? filteredClusters.length
+                  : activeTab === 'cables'
+                    ? filteredCables.length
+                    : filteredMarkers.length}
                 )
               </button>
 
@@ -1658,13 +2514,17 @@ export default function App() {
                 onClick={() => setSidebarOpen(true)}
                 style={toolbarBtnStyle(false)}
               >
-                <Menu size={16} /> Daftar ({markers.length + cables.length})
+                <Menu size={16} /> Daftar (
+                {markers.length + cables.length + clusters.length})
               </button>
             )}
 
             <button
               type="button"
-              onClick={() => setAddMode(false)}
+              onClick={() => {
+                setAddMode(false);
+                setDrawingClusterPoints([]);
+              }}
               style={toolbarBtnStyle(!addMode)}
               title="Mode Jelajah"
             >
@@ -1672,23 +2532,38 @@ export default function App() {
               <span className="toolbar-btn-label-hide-mobile">Jelajah</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setAddMode((prev) => !prev)}
-              style={toolbarBtnStyle(addMode)}
-              title={
-                activeTab === 'cables'
-                  ? 'Tambah Kabel (Klik Peta)'
-                  : 'Tambah Titik (Klik Peta)'
-              }
-            >
-              <Plus size={16} />{' '}
-              <span className="toolbar-btn-label-hide-mobile">
-                {activeTab === 'cables'
-                  ? 'Tambah Kabel (Klik Peta)'
-                  : 'Tambah Titik (Klik Peta)'}
-              </span>
-            </button>
+            {permissions.canCreate && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAddMode((prev) => {
+                    if (prev) setDrawingClusterPoints([]);
+                    return !prev;
+                  });
+                }}
+                style={toolbarBtnStyle(addMode)}
+                title={
+                  activeTab === 'clusters'
+                    ? 'Gambar Poligon Cluster (Klik Peta)'
+                    : activeTab === 'cables'
+                      ? 'Tambah Kabel (Klik Peta)'
+                      : 'Tambah Titik (Klik Peta)'
+                }
+              >
+                {activeTab === 'clusters' ? (
+                  <Pentagon size={15} />
+                ) : (
+                  <Plus size={16} />
+                )}{' '}
+                <span className="toolbar-btn-label-hide-mobile">
+                  {activeTab === 'clusters'
+                    ? 'Gambar Cluster'
+                    : activeTab === 'cables'
+                      ? 'Tambah Kabel (Klik Peta)'
+                      : 'Tambah Titik (Klik Peta)'}
+                </span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -1700,21 +2575,29 @@ export default function App() {
               <span className="toolbar-btn-label-hide-mobile">Lokasi Saya</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => handleLocateMe(true)}
-              style={toolbarBtnStyle(false)}
-              title={
-                activeTab === 'cables'
-                  ? 'Buat tag kabel langsung di koordinat GPS saat ini'
-                  : 'Buat titik survey langsung di koordinat GPS saat ini'
-              }
-            >
-              <Navigation size={15} />{' '}
-              <span className="toolbar-btn-label-hide-mobile">
-                {activeTab === 'cables' ? 'Tag Kabel di GPS' : 'Tag di GPS'}
-              </span>
-            </button>
+            {permissions.canCreate && (
+              <button
+                type="button"
+                onClick={() => handleLocateMe(true)}
+                style={toolbarBtnStyle(false)}
+                title={
+                  activeTab === 'clusters'
+                    ? 'Tambahkan posisi GPS saat ini sebagai titik sudut poligon cluster'
+                    : activeTab === 'cables'
+                      ? 'Buat tag kabel langsung di koordinat GPS saat ini'
+                      : 'Buat titik survey langsung di koordinat GPS saat ini'
+                }
+              >
+                <Navigation size={15} />{' '}
+                <span className="toolbar-btn-label-hide-mobile">
+                  {activeTab === 'clusters'
+                    ? 'Titik Cluster di GPS'
+                    : activeTab === 'cables'
+                      ? 'Tag Kabel di GPS'
+                      : 'Tag di GPS'}
+                </span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -1771,7 +2654,7 @@ export default function App() {
         </div>
 
         {/* Add-mode hint banner */}
-        {addMode && (
+        {addMode && permissions.canCreate && (
           <div
             style={{
               position: 'absolute',
@@ -1789,9 +2672,68 @@ export default function App() {
               display: 'flex',
               alignItems: 'center',
               gap: 8,
+              maxWidth: '92vw',
+              flexWrap: 'wrap',
+              justifyContent: 'center',
             }}
           >
-            {activeTab === 'cables' ? (
+            {activeTab === 'clusters' ? (
+              <>
+                <Pentagon size={14} color="#a78bfa" />
+                <span>
+                  {drawingClusterPoints.length === 0
+                    ? 'Klik peta untuk menandai sudut poligon cluster (min. 3 titik)'
+                    : `Poligon Cluster: ${drawingClusterPoints.length} titik${
+                        drawingClusterPoints.length >= 3
+                          ? ` • ${formatArea(computePolygonAreaSqMeters(drawingClusterPoints))}`
+                          : ''
+                      }`}
+                </span>
+                {drawingClusterPoints.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDrawingClusterPoints((prev) => prev.slice(0, -1))
+                    }
+                    style={{
+                      background: 'rgba(255,255,255,0.16)',
+                      border: 'none',
+                      color: '#ffffff',
+                      borderRadius: 9999,
+                      padding: '3px 9px',
+                      fontSize: 11.5,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                    }}
+                  >
+                    <Undo2 size={12} /> Undo
+                  </button>
+                )}
+                {drawingClusterPoints.length >= 3 && (
+                  <button
+                    type="button"
+                    onClick={handleFinishClusterDrawing}
+                    style={{
+                      background: '#10b981',
+                      border: 'none',
+                      color: '#ffffff',
+                      borderRadius: 9999,
+                      padding: '3px 10px',
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                    }}
+                  >
+                    <Check size={12} /> Selesai
+                  </button>
+                )}
+              </>
+            ) : activeTab === 'cables' ? (
               <>
                 <Cable size={14} color="#60a5fa" />
                 Klik di mana saja pada peta untuk menempatkan tag kabel baru
@@ -1804,14 +2746,17 @@ export default function App() {
             )}
             <button
               type="button"
-              onClick={() => setAddMode(false)}
+              onClick={() => {
+                setAddMode(false);
+                setDrawingClusterPoints([]);
+              }}
               style={{
                 background: 'rgba(255,255,255,0.15)',
                 border: 'none',
                 color: '#ffffff',
                 borderRadius: 9999,
-                padding: '2px 8px',
-                fontSize: 11,
+                padding: '3px 9px',
+                fontSize: 11.5,
                 cursor: 'pointer',
               }}
             >
@@ -1823,18 +2768,25 @@ export default function App() {
         <SurveyMap
           markers={filteredMarkers}
           cables={filteredCables}
+          clusters={filteredClusters}
+          drawingClusterPoints={drawingClusterPoints}
           selectedMarkerId={selectedMarkerId}
           selectedCableId={selectedCableId}
+          selectedClusterId={selectedClusterId}
           userLocation={userLocation}
           initialCenter={initialCenter}
-          addMode={addMode}
+          addMode={addMode && permissions.canCreate}
+          canDragPins={permissions.canDragPin}
           baseMap={baseMap}
           flyToTarget={flyToTarget}
+          fitBoundsTarget={fitBoundsTarget}
           onMapClick={handleMapClick}
           onSelectMarker={handleSelectMarker}
           onMarkerDragEnd={handleMarkerDragEnd}
           onSelectCable={handleSelectCable}
           onCableDragEnd={handleCableDragEnd}
+          onSelectCluster={handleSelectCluster}
+          onClusterVertexDragEnd={handleClusterVertexDragEnd}
         />
 
         {/* GPS Accuracy Indicator */}
@@ -1891,48 +2843,50 @@ export default function App() {
         )}
 
         {/* Mobile Floating Action Buttons */}
-        <div className="mobile-fab">
-          <button
-            type="button"
-            onClick={() => handleLocateMe(true)}
-            aria-label="Tag di GPS"
-            style={{
-              width: 48,
-              height: 48,
-              borderRadius: '50%',
-              border: '1px solid #e2e8f0',
-              background: '#ffffff',
-              color: '#0f172a',
-              boxShadow: '0 4px 14px rgba(15,23,42,0.2)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: 'pointer',
-            }}
-          >
-            <Navigation size={20} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setAddMode((prev) => !prev)}
-            aria-label="Tambah Titik"
-            style={{
-              width: 54,
-              height: 54,
-              borderRadius: '50%',
-              border: 'none',
-              background: addMode ? '#dc2626' : '#2563eb',
-              color: '#ffffff',
-              boxShadow: '0 6px 18px rgba(37,99,235,0.4)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: 'pointer',
-            }}
-          >
-            {addMode ? <X size={24} /> : <Plus size={24} />}
-          </button>
-        </div>
+        {permissions.canCreate && (
+          <div className="mobile-fab">
+            <button
+              type="button"
+              onClick={() => handleLocateMe(true)}
+              aria-label="Tag di GPS"
+              style={{
+                width: 48,
+                height: 48,
+                borderRadius: '50%',
+                border: '1px solid #e2e8f0',
+                background: '#ffffff',
+                color: '#0f172a',
+                boxShadow: '0 4px 14px rgba(15,23,42,0.2)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+              }}
+            >
+              <Navigation size={20} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setAddMode((prev) => !prev)}
+              aria-label="Tambah Titik"
+              style={{
+                width: 54,
+                height: 54,
+                borderRadius: '50%',
+                border: 'none',
+                background: addMode ? '#dc2626' : '#2563eb',
+                color: '#ffffff',
+                boxShadow: '0 6px 18px rgba(37,99,235,0.4)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+              }}
+            >
+              {addMode ? <X size={24} /> : <Plus size={24} />}
+            </button>
+          </div>
+        )}
 
         {/* Toast Notification */}
         {toast && (
@@ -1965,6 +2919,7 @@ export default function App() {
           isNew={Boolean(draftMarker)}
           categories={categories}
           allKnownTags={allKnownTags}
+          permissions={permissions}
           onSave={handleSaveMarker}
           onDelete={handleDeleteMarker}
           onClose={() => {
@@ -1982,6 +2937,7 @@ export default function App() {
           isNew={Boolean(draftCable)}
           allKnownTags={allKnownTags}
           poleTitles={poleTitles}
+          permissions={permissions}
           onSave={handleSaveCable}
           onDelete={handleDeleteCable}
           onClose={() => {
@@ -1991,8 +2947,27 @@ export default function App() {
         />
       )}
 
+      {/* Right Drawer for Create / Edit Cluster */}
+      {activeCluster && (
+        <ClusterDrawer
+          key={activeCluster.id}
+          cluster={activeCluster}
+          isNew={Boolean(draftCluster)}
+          allKnownTags={allKnownTags}
+          markers={markers}
+          cables={cables}
+          permissions={permissions}
+          onSave={handleSaveCluster}
+          onDelete={handleDeleteCluster}
+          onClose={() => {
+            setDraftCluster(null);
+            setSelectedClusterId(null);
+          }}
+        />
+      )}
+
       {/* Category Modal */}
-      {showCategoryModal && (
+      {showCategoryModal && permissions.canManageCategories && (
         <CategoryModal
           categories={categories}
           onAdd={handleAddCategory}
@@ -2006,10 +2981,21 @@ export default function App() {
         <SyncModal
           markers={markers}
           cables={cables}
+          clusters={clusters}
           categories={categories}
           onMergeRemoteData={handleMergeRemoteData}
           onAutoSyncChange={setFirebaseAutoSync}
           onClose={() => setShowSyncModal(false)}
+        />
+      )}
+
+      {/* User & Role Management Modal */}
+      {showUsersModal && permissions.canManageUsers && (
+        <UsersModal
+          currentUser={userProfile}
+          permissions={permissions}
+          onCurrentUserRoleUpdated={onProfileRoleChange}
+          onClose={() => setShowUsersModal(false)}
         />
       )}
     </div>

@@ -4,6 +4,14 @@
 
 ## Fitur Utama
 
+- **Autentikasi Google & Role-Based Access Control (Firebase Auth + Firestore)**:
+  - Login menggunakan **Google OAuth** melalui Firebase Authentication (`gtag-16922`).
+  - Mendukung 4 role pengguna yang tersimpan di koleksi Firestore `users`:
+    - **Surveyor**: Tambah & edit Titik/Pole & Kabel, tagging GPS, dan unggah foto aktual (nama surveyor terisi otomatis dari akun Google).
+    - **Permit**: Tinjau seluruh titik/kabel, ubah status verifikasi/perizinan, tambah catatan/tags/foto, dan ekspor data.
+    - **Manager**: Akses penuh data titik/kabel, hapus data, kelola kategori, impor/ekspor, dan ubah role Surveyor/Permit.
+    - **Admin**: Akses penuh termasuk manajemen semua role pengguna (`Surveyor`, `Permit`, `Manager`, `Admin`) dan reset data.
+  - Pengguna pertama yang login otomatis menjadi **Admin** (atau tentukan lewat `VITE_ADMIN_EMAILS` di `.env`).
 - **Peta Interaktif Multi-Layer**: Beralih antara peta OpenStreetMap, Citra Satelit (Esri World Imagery), dan Topografi (OpenTopoMap) dengan default zoom skala **50 m** (zoom 18) dan auto-center ke **lokasi GPS aktual** beserta dot & lingkaran radius akurasi GPS.
 - **Tab Titik / Pole**:
   - Tambah titik dengan klik langsung di peta atau tangkap otomatis dari koordinat GPS perangkat (*Tag di GPS*).
@@ -13,6 +21,11 @@
   - Kategori kabel bawaan: **C24**, **C36**, **C48**, **C96**, dan **C144** dengan penanda badge warna khusus di peta.
   - Kolom lengkap: **Panjang (m)**, **Start**, **End** (dengan saran otomatis dari daftar Titik/Pole), **Lokasi** (otomatis terisi koordinat & dapat diedit manual), **Foto Aktual**, status, surveyor, tag, dan catatan.
   - Mendukung filter per kategori kabel, pencarian, geser posisi pin di peta, serta impor/ekspor GeoJSON, KML, dan CSV.
+- **Tab Poligon Boundary Cluster**:
+  - Gambar poligon batas wilayah cluster langsung dengan klik di peta (atau rekam sudut batas dari koordinat GPS aktual), dilengkapi tombol **Undo**, **Selesai**, dan pratinjau luas real-time.
+  - Hitung otomatis **Luas Area** (`m²` / `ha`), **Keliling** (`m`), serta jumlah **Titik & Kabel di dalam boundary**.
+  - Edit bentuk poligon langsung di peta dengan menggeser titik sudut, atur warna & transparansi area, kode cluster/FDT, target **Homepass (HP)**, status, tags, dan catatan.
+  - Sinkronisasi otomatis ke Firestore (`clusters`), serta impor/ekspor **GeoJSON Polygon**, **KML Polygon** (Google Earth/QGIS), dan **CSV**.
 - **Penyimpanan & Sinkronisasi Cloud / Database**:
   - **Offline-first Lokal**: IndexedDB (`gtag-db`) menyimpan seluruh data Titik, Kabel, dan foto secara lokal.
   - **Database Online Terpusat**:

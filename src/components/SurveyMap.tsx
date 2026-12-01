@@ -4,18 +4,25 @@ import {
   DEFAULT_CABLE_CATEGORIES,
   type BaseMapType,
   type CableTag,
+  type ClusterBoundary,
+  type GeoPoint,
   type SurveyMarker,
   type UserLocation,
 } from '../types/survey';
+import { computePolygonAreaSqMeters, formatArea } from '../utils/geometry';
 
 interface SurveyMapProps {
   markers: SurveyMarker[];
   cables: CableTag[];
+  clusters: ClusterBoundary[];
+  drawingClusterPoints: GeoPoint[];
   selectedMarkerId: string | null;
   selectedCableId: string | null;
+  selectedClusterId: string | null;
   userLocation: UserLocation | null;
   initialCenter?: [number, number];
   addMode: boolean;
+  canDragPins?: boolean;
   baseMap: BaseMapType;
   flyToTarget: {
     lat: number;
@@ -24,11 +31,19 @@ interface SurveyMapProps {
     instant?: boolean;
     ts: number;
   } | null;
+  fitBoundsTarget: { points: GeoPoint[]; ts: number } | null;
   onMapClick: (lat: number, lng: number) => void;
   onSelectMarker: (id: string) => void;
   onMarkerDragEnd: (id: string, lat: number, lng: number) => void;
   onSelectCable: (id: string) => void;
   onCableDragEnd: (id: string, lat: number, lng: number) => void;
+  onSelectCluster: (id: string) => void;
+  onClusterVertexDragEnd: (
+    clusterId: string,
+    vertexIndex: number,
+    lat: number,
+    lng: number,
+  ) => void;
 }
 
 const DEFAULT_ZOOM = 18; // ~50 m scale bar
@@ -116,6 +131,19 @@ function createCableIcon(
   });
 }
 
+function createVertexHandleIcon(color: string, label?: string): L.DivIcon {
+  const size = label ? 20 : 14;
+  const html = label
+    ? `<div style="width:${size}px;height:${size}px;border-radius:50%;background:${color};border:2px solid #ffffff;color:#ffffff;font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(15,23,42,0.4);">${escapeHtml(label)}</div>`
+    : `<div style="width:${size}px;height:${size}px;border-radius:50%;background:#ffffff;border:3px solid ${color};box-shadow:0 1px 5px rgba(15,23,42,0.45);cursor:grab;"></div>`;
+  return L.divIcon({
+    className: 'custom-pin-wrapper',
+    html,
+    iconSize: [size, size],
+    iconAnchor: [size / 2, size / 2],
+  });
+}
+
 function createUserLocationIcon(): L.DivIcon {
   return L.divIcon({
     className: 'gps-location-wrapper',
@@ -133,22 +161,31 @@ function formatAccuracy(accuracy: number): string {
 export function SurveyMap({
   markers,
   cables,
+  clusters,
+  drawingClusterPoints,
   selectedMarkerId,
   selectedCableId,
+  selectedClusterId,
   userLocation,
   initialCenter,
   addMode,
+  canDragPins = true,
   baseMap,
   flyToTarget,
+  fitBoundsTarget,
   onMapClick,
   onSelectMarker,
   onMarkerDragEnd,
   onSelectCable,
   onCableDragEnd,
+  onSelectCluster,
+  onClusterVertexDragEnd,
 }: SurveyMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
+  const clusterLayerRef = useRef<L.LayerGroup | null>(null);
+  const draftClusterLayerRef = useRef<L.LayerGroup | null>(null);
   const markerLayerRef = useRef<L.LayerGroup | null>(null);
   const cableLayerRef = useRef<L.LayerGroup | null>(null);
   const userLocationLayerRef = useRef<L.LayerGroup | null>(null);
@@ -161,6 +198,8 @@ export function SurveyMap({
   const onMarkerDragEndRef = useRef(onMarkerDragEnd);
   const onSelectCableRef = useRef(onSelectCable);
   const onCableDragEndRef = useRef(onCableDragEnd);
+  const onSelectClusterRef = useRef(onSelectCluster);
+  const onClusterVertexDragEndRef = useRef(onClusterVertexDragEnd);
 
   useEffect(() => {
     onMapClickRef.current = onMapClick;
@@ -168,12 +207,16 @@ export function SurveyMap({
     onMarkerDragEndRef.current = onMarkerDragEnd;
     onSelectCableRef.current = onSelectCable;
     onCableDragEndRef.current = onCableDragEnd;
+    onSelectClusterRef.current = onSelectCluster;
+    onClusterVertexDragEndRef.current = onClusterVertexDragEnd;
   }, [
     onMapClick,
     onSelectMarker,
     onMarkerDragEnd,
     onSelectCable,
     onCableDragEnd,
+    onSelectCluster,
+    onClusterVertexDragEnd,
   ]);
 
   useEffect(() => {
@@ -188,6 +231,8 @@ export function SurveyMap({
     L.control.zoom({ position: 'bottomright' }).addTo(map);
     L.control.scale({ position: 'bottomleft', imperial: false }).addTo(map);
 
+    const clusterGroup = L.layerGroup().addTo(map);
+    const draftClusterGroup = L.layerGroup().addTo(map);
     const userLayerGroup = L.layerGroup().addTo(map);
     const layerGroup = L.layerGroup().addTo(map);
     const cableGroup = L.layerGroup().addTo(map);
@@ -197,6 +242,8 @@ export function SurveyMap({
     });
 
     mapRef.current = map;
+    clusterLayerRef.current = clusterGroup;
+    draftClusterLayerRef.current = draftClusterGroup;
     userLocationLayerRef.current = userLayerGroup;
     markerLayerRef.current = layerGroup;
     cableLayerRef.current = cableGroup;
@@ -204,6 +251,8 @@ export function SurveyMap({
     return () => {
       map.remove();
       mapRef.current = null;
+      clusterLayerRef.current = null;
+      draftClusterLayerRef.current = null;
       userLocationLayerRef.current = null;
       markerLayerRef.current = null;
       cableLayerRef.current = null;
@@ -254,6 +303,117 @@ export function SurveyMap({
   }, [flyToTarget]);
 
   useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !fitBoundsTarget || fitBoundsTarget.points.length === 0) return;
+    const bounds = L.latLngBounds(
+      fitBoundsTarget.points.map((p) => [p.lat, p.lng] as [number, number]),
+    );
+    map.fitBounds(bounds, { padding: [48, 48], maxZoom: 18 });
+  }, [fitBoundsTarget]);
+
+  useEffect(() => {
+    const clusterLayer = clusterLayerRef.current;
+    if (!clusterLayer) return;
+
+    clusterLayer.clearLayers();
+
+    for (const cl of clusters) {
+      if (cl.points.length < 3) continue;
+      const isSelected = cl.id === selectedClusterId;
+      const latlngs = cl.points.map((p) => [p.lat, p.lng] as [number, number]);
+
+      const polygon = L.polygon(latlngs, {
+        color: cl.color,
+        weight: isSelected ? 3.5 : 2,
+        opacity: isSelected ? 1 : 0.85,
+        fillColor: cl.color,
+        fillOpacity: isSelected
+          ? Math.min(0.65, (cl.fillOpacity ?? 0.22) + 0.1)
+          : (cl.fillOpacity ?? 0.22),
+        interactive: !addMode,
+      });
+
+      const areaText = formatArea(computePolygonAreaSqMeters(cl.points));
+      const metaParts = [
+        cl.code ? escapeHtml(cl.code) : '',
+        areaText,
+        cl.homepass ? `${escapeHtml(cl.homepass)} HP` : '',
+      ].filter(Boolean);
+
+      if (!addMode) {
+        polygon.bindTooltip(
+          `<div style="font-weight:700;font-size:12px;">${escapeHtml(cl.name)}</div>${
+            metaParts.length > 0
+              ? `<div style="font-size:11px;color:#475569;">${metaParts.join(' • ')}</div>`
+              : ''
+          }`,
+          { sticky: true },
+        );
+
+        polygon.on('click', (e) => {
+          L.DomEvent.stopPropagation(e);
+          onSelectClusterRef.current(cl.id);
+        });
+      }
+
+      polygon.addTo(clusterLayer);
+
+      if (isSelected && canDragPins && !addMode) {
+        cl.points.forEach((pt, idx) => {
+          const handle = L.marker([pt.lat, pt.lng], {
+            icon: createVertexHandleIcon(cl.color),
+            draggable: true,
+            zIndexOffset: 1100,
+          });
+          handle.on('dragend', () => {
+            const pos = handle.getLatLng();
+            onClusterVertexDragEndRef.current(cl.id, idx, pos.lat, pos.lng);
+          });
+          handle.addTo(clusterLayer);
+        });
+      }
+    }
+  }, [clusters, selectedClusterId, addMode, canDragPins]);
+
+  useEffect(() => {
+    const draftLayer = draftClusterLayerRef.current;
+    if (!draftLayer) return;
+
+    draftLayer.clearLayers();
+    if (drawingClusterPoints.length === 0) return;
+
+    const latlngs = drawingClusterPoints.map(
+      (p) => [p.lat, p.lng] as [number, number],
+    );
+
+    if (latlngs.length >= 3) {
+      L.polygon(latlngs, {
+        color: '#7c3aed',
+        weight: 2.5,
+        dashArray: '6 5',
+        fillColor: '#7c3aed',
+        fillOpacity: 0.22,
+        interactive: false,
+      }).addTo(draftLayer);
+    } else if (latlngs.length === 2) {
+      L.polyline(latlngs, {
+        color: '#7c3aed',
+        weight: 2.5,
+        dashArray: '6 5',
+        interactive: false,
+      }).addTo(draftLayer);
+    }
+
+    drawingClusterPoints.forEach((pt, idx) => {
+      L.marker([pt.lat, pt.lng], {
+        icon: createVertexHandleIcon('#7c3aed', String(idx + 1)),
+        interactive: false,
+        zIndexOffset: 1150,
+      }).addTo(draftLayer);
+    });
+  }, [drawingClusterPoints]);
+
+  useEffect(() => {
     const layerGroup = markerLayerRef.current;
     if (!layerGroup) return;
 
@@ -263,7 +423,7 @@ export function SurveyMap({
       const isSelected = m.id === selectedMarkerId;
       const leafletMarker = L.marker([m.lat, m.lng], {
         icon: createPinIcon(m.color, isSelected),
-        draggable: isSelected,
+        draggable: isSelected && canDragPins,
         zIndexOffset: isSelected ? 1000 : 0,
       });
 
@@ -284,7 +444,7 @@ export function SurveyMap({
 
       leafletMarker.addTo(layerGroup);
     }
-  }, [markers, selectedMarkerId]);
+  }, [markers, selectedMarkerId, canDragPins]);
 
   useEffect(() => {
     const cableLayer = cableLayerRef.current;
@@ -300,7 +460,7 @@ export function SurveyMap({
       const catLabel = catNameMap.get(c.categoryId) ?? c.categoryId.toUpperCase();
       const leafletCable = L.marker([c.lat, c.lng], {
         icon: createCableIcon(catLabel, c.color, isSelected),
-        draggable: isSelected,
+        draggable: isSelected && canDragPins,
         zIndexOffset: isSelected ? 1050 : 100,
       });
 
@@ -327,7 +487,7 @@ export function SurveyMap({
 
       leafletCable.addTo(cableLayer);
     }
-  }, [cables, selectedCableId]);
+  }, [cables, selectedCableId, canDragPins]);
 
   useEffect(() => {
     const userLayer = userLocationLayerRef.current;

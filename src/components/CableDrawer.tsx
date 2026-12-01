@@ -9,6 +9,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import type { RolePermissions } from '../types/auth';
 import {
   DEFAULT_CABLE_CATEGORIES,
   STATUS_LABELS,
@@ -22,6 +23,7 @@ interface CableDrawerProps {
   isNew: boolean;
   allKnownTags: string[];
   poleTitles: string[];
+  permissions: RolePermissions;
   onSave: (cable: CableTag) => void;
   onDelete: (id: string) => void;
   onClose: () => void;
@@ -81,6 +83,7 @@ export function CableDrawer({
   isNew,
   allKnownTags,
   poleTitles,
+  permissions,
   onSave,
   onDelete,
   onClose,
@@ -230,11 +233,29 @@ export function CableDrawer({
             gap: 14,
           }}
         >
+          {!permissions.canEditCoreFields && (
+            <div
+              style={{
+                padding: '8px 10px',
+                borderRadius: 8,
+                background: '#ecfeff',
+                border: '1px solid #a5f3fc',
+                color: '#155e75',
+                fontSize: 11.5,
+                lineHeight: 1.4,
+              }}
+            >
+              <strong>Mode Permit:</strong> Anda dapat memperbarui Status
+              Verifikasi, Catatan, Tags, dan Foto Aktual.
+            </div>
+          )}
+
           <div>
             <label style={labelStyle}>Nama / ID Kabel *</label>
             <input
               type="text"
               required
+              disabled={!permissions.canEditCoreFields}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="Contoh: Cable#1 / Feeder-Utara"
@@ -251,6 +272,7 @@ export function CableDrawer({
                   <button
                     key={cat.id}
                     type="button"
+                    disabled={!permissions.canEditCoreFields}
                     onClick={() => handleCategoryChange(cat.id)}
                     style={{
                       flex: '1 1 auto',
@@ -264,7 +286,10 @@ export function CableDrawer({
                       color: active ? '#ffffff' : '#0f172a',
                       fontWeight: 700,
                       fontSize: 12.5,
-                      cursor: 'pointer',
+                      cursor: permissions.canEditCoreFields
+                        ? 'pointer'
+                        : 'not-allowed',
+                      opacity: permissions.canEditCoreFields ? 1 : 0.75,
                     }}
                   >
                     {cat.name}
@@ -280,6 +305,7 @@ export function CableDrawer({
               <input
                 type="text"
                 inputMode="decimal"
+                disabled={!permissions.canEditCoreFields}
                 value={length}
                 onChange={(e) => setLength(e.target.value)}
                 placeholder="Contoh: 150"
@@ -307,6 +333,7 @@ export function CableDrawer({
               <input
                 type="text"
                 list="gtag-pole-suggestions"
+                disabled={!permissions.canEditCoreFields}
                 value={startPoint}
                 onChange={(e) => setStartPoint(e.target.value)}
                 placeholder="Titik awal (mis. Pole#1)"
@@ -318,6 +345,7 @@ export function CableDrawer({
               <input
                 type="text"
                 list="gtag-pole-suggestions"
+                disabled={!permissions.canEditCoreFields}
                 value={endPoint}
                 onChange={(e) => setEndPoint(e.target.value)}
                 placeholder="Titik akhir (mis. Pole#5)"
@@ -344,33 +372,36 @@ export function CableDrawer({
               }}
             >
               <label style={{ ...labelStyle, marginBottom: 0 }}>Lokasi</label>
-              <button
-                type="button"
-                onClick={() => {
-                  const pLat = Number(lat);
-                  const pLng = Number(lng);
-                  if (Number.isFinite(pLat) && Number.isFinite(pLng)) {
-                    setLocation(`${pLat.toFixed(6)}, ${pLng.toFixed(6)}`);
-                  }
-                }}
-                style={{
-                  background: 'transparent',
-                  border: 'none',
-                  color: '#2563eb',
-                  fontSize: 11,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 3,
-                  padding: 0,
-                }}
-              >
-                <MapPin size={11} /> Isi Koordinat
-              </button>
+              {permissions.canEditCoreFields && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const pLat = Number(lat);
+                    const pLng = Number(lng);
+                    if (Number.isFinite(pLat) && Number.isFinite(pLng)) {
+                      setLocation(`${pLat.toFixed(6)}, ${pLng.toFixed(6)}`);
+                    }
+                  }}
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    color: '#2563eb',
+                    fontSize: 11,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 3,
+                    padding: 0,
+                  }}
+                >
+                  <MapPin size={11} /> Isi Koordinat
+                </button>
+              )}
             </div>
             <input
               type="text"
+              disabled={!permissions.canEditCoreFields}
               value={location}
               onChange={(e) => setLocation(e.target.value)}
               placeholder="Alamat / patokan / koordinat lokasi..."
@@ -384,6 +415,7 @@ export function CableDrawer({
               <input
                 type="number"
                 step="any"
+                disabled={!permissions.canEditCoreFields}
                 value={lat}
                 onChange={(e) => setLat(e.target.value)}
                 style={inputStyle}
@@ -394,6 +426,7 @@ export function CableDrawer({
               <input
                 type="number"
                 step="any"
+                disabled={!permissions.canEditCoreFields}
                 value={lng}
                 onChange={(e) => setLng(e.target.value)}
                 style={inputStyle}
@@ -401,7 +434,7 @@ export function CableDrawer({
             </div>
           </div>
 
-          {!isNew && (
+          {!isNew && permissions.canDragPin && (
             <div style={{ fontSize: 11, color: '#64748b', marginTop: -8 }}>
               Tip: Pin kabel yang dipilih dapat digeser langsung di peta.
             </div>
@@ -415,17 +448,24 @@ export function CableDrawer({
                 onChange={(e) => setStatus(e.target.value as SurveyStatus)}
                 style={inputStyle}
               >
-                {Object.entries(STATUS_LABELS).map(([k, label]) => (
-                  <option key={k} value={k}>
-                    {label}
-                  </option>
-                ))}
+                {Object.entries(STATUS_LABELS).map(([k, label]) => {
+                  const locked =
+                    !permissions.canUpdatePermitStatus &&
+                    (k === 'verified' || k === 'archived') &&
+                    status !== k;
+                  return (
+                    <option key={k} value={k} disabled={locked}>
+                      {label}
+                    </option>
+                  );
+                })}
               </select>
             </div>
             <div>
               <label style={labelStyle}>Petugas / Surveyor</label>
               <input
                 type="text"
+                disabled={!permissions.canEditCoreFields}
                 value={surveyor}
                 onChange={(e) => setSurveyor(e.target.value)}
                 placeholder="Nama petugas"
@@ -694,7 +734,7 @@ export function CableDrawer({
               <Save size={15} />
               Simpan Kabel
             </button>
-            {!isNew && (
+            {!isNew && permissions.canDelete && (
               <button
                 type="button"
                 onClick={() => {

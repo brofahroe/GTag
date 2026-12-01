@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type {
   CableTag,
+  ClusterBoundary,
   SurveyCategory,
   SurveyMarker,
   SyncProviderTab,
@@ -42,10 +43,12 @@ import {
 interface SyncModalProps {
   markers: SurveyMarker[];
   cables: CableTag[];
+  clusters: ClusterBoundary[];
   categories: SurveyCategory[];
   onMergeRemoteData: (data: {
     markers?: SurveyMarker[];
     cables?: CableTag[];
+    clusters?: ClusterBoundary[];
   }) => Promise<void>;
   onAutoSyncChange?: (enabled: boolean) => void;
   onClose: () => void;
@@ -54,6 +57,7 @@ interface SyncModalProps {
 export function SyncModal({
   markers,
   cables,
+  clusters,
   categories,
   onMergeRemoteData,
   onAutoSyncChange,
@@ -93,14 +97,14 @@ export function SyncModal({
     setBusy('push');
     setStatusMsg(null);
     saveSyncSettings(settings);
-    const payload = buildSyncPayload(markers, cables, categories);
+    const payload = buildSyncPayload(markers, cables, categories, clusters);
     try {
       if (tab === 'database') {
         if (settings.databaseMode === 'firebase') {
-          const count = await pushAllToFirebase(markers, cables);
+          const count = await pushAllToFirebase(markers, cables, clusters);
           setStatusMsg({
             type: 'success',
-            text: `Berhasil simpan ${count.markers} titik & ${count.cables} kabel ke Firebase Firestore (${FIREBASE_CONFIG.projectId}).`,
+            text: `Berhasil simpan ${count.markers} titik, ${count.cables} kabel & ${count.clusters} cluster ke Firebase Firestore (${FIREBASE_CONFIG.projectId}).`,
           });
         } else if (settings.databaseMode === 'supabase') {
           const count = await pushToSupabase(settings, payload);
@@ -143,7 +147,11 @@ export function SyncModal({
     setStatusMsg(null);
     saveSyncSettings(settings);
     try {
-      let result: { markers?: SurveyMarker[]; cables?: CableTag[] };
+      let result: {
+        markers?: SurveyMarker[];
+        cables?: CableTag[];
+        clusters?: ClusterBoundary[];
+      };
       if (tab === 'database') {
         result =
           settings.databaseMode === 'firebase'
@@ -159,10 +167,11 @@ export function SyncModal({
 
       const mCount = Array.isArray(result.markers) ? result.markers.length : 0;
       const cCount = Array.isArray(result.cables) ? result.cables.length : 0;
+      const clCount = Array.isArray(result.clusters) ? result.clusters.length : 0;
       await onMergeRemoteData(result);
       setStatusMsg({
         type: 'success',
-        text: `Berhasil sinkronisasi ${mCount} titik & ${cCount} kabel ke penyimpanan lokal.`,
+        text: `Berhasil sinkronisasi ${mCount} titik, ${cCount} kabel & ${clCount} cluster ke penyimpanan lokal.`,
       });
     } catch (err) {
       setStatusMsg({
@@ -219,7 +228,8 @@ export function SyncModal({
                 Penyimpanan &amp; Sinkronisasi
               </div>
               <div style={{ fontSize: 11, color: '#94a3b8' }}>
-                Lokal: {markers.length} Titik • {cables.length} Kabel (IndexedDB)
+                Lokal: {markers.length} Titik • {cables.length} Kabel •{' '}
+                {clusters.length} Cluster
               </div>
             </div>
           </div>

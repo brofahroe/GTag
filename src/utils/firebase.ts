@@ -10,6 +10,8 @@ import {
 } from 'firebase/firestore';
 import type {
   CableTag,
+  ClusterBoundary,
+  GeoPoint,
   PhotoAttachment,
   SurveyMarker,
 } from '../types/survey';
@@ -37,17 +39,35 @@ export const FIREBASE_CONFIG = {
 export const FIRESTORE_RULES_SNIPPET = `rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    match /users/{userId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.auth.uid == userId;
+      allow update: if isSignedIn() && (
+        request.auth.uid == userId ||
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'manager']
+      );
+    }
+
     match /markers/{markerId} {
-      allow read, write: if true;
+      allow read, write: if isSignedIn();
       match /photos/{photoId} {
-        allow read, write: if true;
+        allow read, write: if isSignedIn();
       }
     }
+
     match /cables/{cableId} {
-      allow read, write: if true;
+      allow read, write: if isSignedIn();
       match /photos/{photoId} {
-        allow read, write: if true;
+        allow read, write: if isSignedIn();
       }
+    }
+
+    match /clusters/{clusterId} {
+      allow read, write: if isSignedIn();
     }
   }
 }`;
@@ -178,25 +198,59 @@ export async function deleteCableFromFirebase(id: string): Promise<void> {
   await deleteDoc(doc(db, 'cables', id));
 }
 
+export async function saveClusterToFirebase(
+  cluster: ClusterBoundary,
+): Promise<void> {
+  const db = getFirestoreDb();
+  await setDoc(doc(db, 'clusters', cluster.id), {
+    id: cluster.id,
+    name: cluster.name,
+    code: cluster.code ?? '',
+    color: cluster.color,
+    fillOpacity: cluster.fillOpacity ?? 0.22,
+    points: cluster.points.map((p) => ({ lat: p.lat, lng: p.lng })),
+    homepass: cluster.homepass ?? '',
+    status: cluster.status,
+    surveyor: cluster.surveyor ?? '',
+    tags: cluster.tags ?? [],
+    description: cluster.description ?? '',
+    createdAt: cluster.createdAt,
+    updatedAt: cluster.updatedAt,
+  });
+}
+
+export async function deleteClusterFromFirebase(id: string): Promise<void> {
+  const db = getFirestoreDb();
+  await deleteDoc(doc(db, 'clusters', id));
+}
+
 export async function pushAllToFirebase(
   markers: SurveyMarker[],
   cables: CableTag[],
-): Promise<{ markers: number; cables: number }> {
+  clusters: ClusterBoundary[] = [],
+): Promise<{ markers: number; cables: number; clusters: number }> {
   await Promise.all([
     ...markers.map((m) => saveMarkerToFirebase(m)),
     ...cables.map((c) => saveCableToFirebase(c)),
+    ...clusters.map((cl) => saveClusterToFirebase(cl)),
   ]);
-  return { markers: markers.length, cables: cables.length };
+  return {
+    markers: markers.length,
+    cables: cables.length,
+    clusters: clusters.length,
+  };
 }
 
 export async function pullAllFromFirebase(): Promise<{
   markers: SurveyMarker[];
   cables: CableTag[];
+  clusters: ClusterBoundary[];
 }> {
   const db = getFirestoreDb();
-  const [markersSnap, cablesSnap] = await Promise.all([
+  const [markersSnap, cablesSnap, clustersSnap] = await Promise.all([
     getDocs(collection(db, 'markers')),
     getDocs(collection(db, 'cables')),
+    getDocs(collection(db, 'clusters')),
   ]);
 
   const markers = await Promise.all(
@@ -266,8 +320,38 @@ export async function pullAllFromFirebase(): Promise<{
     }),
   );
 
+  const clusters: ClusterBoundary[] = clustersSnap.docs
+    .map((d) => {
+      const r = d.data();
+      const rawPoints = Array.isArray(r.points) ? r.points : [];
+      const points: GeoPoint[] = rawPoints
+        .map((p: unknown) => {
+          const obj = p as { lat?: unknown; lng?: unknown };
+          return { lat: Number(obj?.lat), lng: Number(obj?.lng) };
+        })
+        .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng));
+
+      return {
+        id: String(r.id ?? d.id),
+        name: String(r.name ?? 'Cluster'),
+        code: String(r.code ?? ''),
+        color: String(r.color ?? '#7c3aed'),
+        fillOpacity: Number(r.fillOpacity) || 0.22,
+        points,
+        homepass: String(r.homepass ?? ''),
+        status: (r.status as ClusterBoundary['status']) ?? 'pending',
+        surveyor: String(r.surveyor ?? ''),
+        tags: Array.isArray(r.tags) ? (r.tags as string[]) : [],
+        description: String(r.description ?? ''),
+        createdAt: String(r.createdAt ?? new Date().toISOString()),
+        updatedAt: String(r.updatedAt ?? new Date().toISOString()),
+      };
+    })
+    .filter((c) => c.points.length >= 3);
+
   return {
     markers: markers.filter((m) => Number.isFinite(m.lat) && Number.isFinite(m.lng)),
     cables: cables.filter((c) => Number.isFinite(c.lat) && Number.isFinite(c.lng)),
+    clusters,
   };
 }

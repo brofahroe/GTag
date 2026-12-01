@@ -2,12 +2,13 @@ import { openDB, type IDBPDatabase } from 'idb';
 import {
   DEFAULT_CATEGORIES,
   type CableTag,
+  type ClusterBoundary,
   type SurveyCategory,
   type SurveyMarker,
 } from '../types/survey';
 
 const DB_NAME = 'gtag-db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 interface GTagDB {
   markers: {
@@ -21,6 +22,10 @@ interface GTagDB {
   cables: {
     key: string;
     value: CableTag;
+  };
+  clusters: {
+    key: string;
+    value: ClusterBoundary;
   };
 }
 
@@ -38,6 +43,9 @@ function getDB(): Promise<IDBPDatabase<GTagDB>> {
         }
         if (!db.objectStoreNames.contains('cables')) {
           db.createObjectStore('cables', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('clusters')) {
+          db.createObjectStore('clusters', { keyPath: 'id' });
         }
       },
     });
@@ -153,4 +161,36 @@ export async function deleteCable(id: string): Promise<void> {
 export async function clearAllCables(): Promise<void> {
   const db = await getDB();
   await db.clear('cables');
+}
+
+export async function getAllClusters(): Promise<ClusterBoundary[]> {
+  const db = await getDB();
+  const items = await db.getAll('clusters');
+  return items.sort(
+    (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
+  );
+}
+
+export async function saveCluster(cluster: ClusterBoundary): Promise<void> {
+  const db = await getDB();
+  await db.put('clusters', cluster);
+}
+
+export async function bulkSaveClusters(clusters: ClusterBoundary[]): Promise<void> {
+  const db = await getDB();
+  const tx = db.transaction('clusters', 'readwrite');
+  for (const c of clusters) {
+    await tx.store.put(c);
+  }
+  await tx.done;
+}
+
+export async function deleteCluster(id: string): Promise<void> {
+  const db = await getDB();
+  await db.delete('clusters', id);
+}
+
+export async function clearAllClusters(): Promise<void> {
+  const db = await getDB();
+  await db.clear('clusters');
 }

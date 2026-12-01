@@ -2,11 +2,17 @@ import {
   DEFAULT_CABLE_CATEGORIES,
   DEFAULT_CATEGORIES,
   type CableTag,
+  type ClusterBoundary,
   type CustomField,
+  type GeoPoint,
   type SurveyCategory,
   type SurveyMarker,
   type SurveyStatus,
 } from '../types/survey';
+import {
+  computePolygonAreaSqMeters,
+  computePolygonPerimeterMeters,
+} from './geometry';
 
 function escapeXml(str: string): string {
   return str
@@ -808,6 +814,301 @@ export function importCablesFromCSV(
       tags: parseTags(tagsIdx !== -1 ? r[tagsIdx] ?? '' : ''),
       description: descIdx !== -1 ? r[descIdx]?.trim() ?? '' : '',
       photos: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+  return result;
+}
+
+function closeRing(points: GeoPoint[]): Array<[number, number]> {
+  if (points.length === 0) return [];
+  const ring: Array<[number, number]> = points.map((p) => [p.lng, p.lat]);
+  const first = ring[0];
+  const last = ring[ring.length - 1];
+  if (first[0] !== last[0] || first[1] !== last[1]) {
+    ring.push([first[0], first[1]]);
+  }
+  return ring;
+}
+
+export function exportClustersToGeoJSON(clusters: ClusterBoundary[]): string {
+  const fc = {
+    type: 'FeatureCollection',
+    features: clusters
+      .filter((c) => c.points.length >= 3)
+      .map((c) => ({
+        type: 'Feature',
+        id: c.id,
+        geometry: {
+          type: 'Polygon',
+          coordinates: [closeRing(c.points)],
+        },
+        properties: {
+          featureType: 'cluster',
+          name: c.name,
+          code: c.code,
+          color: c.color,
+          fillOpacity: c.fillOpacity,
+          homepass: c.homepass,
+          areaSqMeters: Math.round(computePolygonAreaSqMeters(c.points)),
+          perimeterMeters: Math.round(computePolygonPerimeterMeters(c.points)),
+          status: c.status,
+          surveyor: c.surveyor,
+          tags: c.tags,
+          description: c.description,
+          createdAt: c.createdAt,
+          updatedAt: c.updatedAt,
+        },
+      })),
+  };
+  return JSON.stringify(fc, null, 2);
+}
+
+function hexToKmlColor(hex: string, alpha = 0.3): string {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return '4deb6325';
+  const r = clean.slice(0, 2);
+  const g = clean.slice(2, 4);
+  const b = clean.slice(4, 6);
+  const a = Math.round(Math.max(0, Math.min(1, alpha)) * 255)
+    .toString(16)
+    .padStart(2, '0');
+  return `${a}${b}${g}${r}`;
+}
+
+export function exportClustersToKML(clusters: ClusterBoundary[]): string {
+  const placemarks = clusters
+    .filter((c) => c.points.length >= 3)
+    .map((c) => {
+      const ringCoords = closeRing(c.points)
+        .map(([lng, lat]) => `${lng},${lat},0`)
+        .join(' ');
+      const area = Math.round(computePolygonAreaSqMeters(c.points));
+      const perimeter = Math.round(computePolygonPerimeterMeters(c.points));
+      const extendedData = [
+        `<Data name="code"><value>${escapeXml(c.code)}</value></Data>`,
+        `<Data name="homepass"><value>${escapeXml(c.homepass)}</value></Data>`,
+        `<Data name="area_m2"><value>${area}</value></Data>`,
+        `<Data name="perimeter_m"><value>${perimeter}</value></Data>`,
+        `<Data name="status"><value>${escapeXml(c.status)}</value></Data>`,
+        `<Data name="surveyor"><value>${escapeXml(c.surveyor)}</value></Data>`,
+        `<Data name="tags"><value>${escapeXml(c.tags.join(', '))}</value></Data>`,
+        `<Data name="color"><value>${escapeXml(c.color)}</value></Data>`,
+      ].join('\n        ');
+
+      return `    <Placemark>
+      <name>${escapeXml(c.name)}</name>
+      <description>${escapeXml(c.description)}</description>
+      <Style>
+        <LineStyle>
+          <color>${hexToKmlColor(c.color, 1)}</color>
+          <width>2.5</width>
+        </LineStyle>
+        <PolyStyle>
+          <color>${hexToKmlColor(c.color, c.fillOpacity ?? 0.25)}</color>
+        </PolyStyle>
+      </Style>
+      <ExtendedData>
+        ${extendedData}
+      </ExtendedData>
+      <Polygon>
+        <outerBoundaryIs>
+          <LinearRing>
+            <coordinates>${ringCoords}</coordinates>
+          </LinearRing>
+        </outerBoundaryIs>
+      </Polygon>
+    </Placemark>`;
+    })
+    .join('\n');
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document>
+    <name>GTag Cluster Boundary Export</name>
+${placemarks}
+  </Document>
+</kml>`;
+}
+
+export function exportClustersToCSV(clusters: ClusterBoundary[]): string {
+  const headers = [
+    'id',
+    'name',
+    'code',
+    'homepass',
+    'area_m2',
+    'perimeter_m',
+    'vertex_count',
+    'status',
+    'tags',
+    'surveyor',
+    'description',
+    'color',
+    'created_at',
+    'updated_at',
+    'coordinates_json',
+  ];
+
+  const rows = clusters.map((c) =>
+    [
+      c.id,
+      c.name,
+      c.code,
+      c.homepass,
+      String(Math.round(computePolygonAreaSqMeters(c.points))),
+      String(Math.round(computePolygonPerimeterMeters(c.points))),
+      String(c.points.length),
+      c.status,
+      c.tags.join('; '),
+      c.surveyor,
+      c.description,
+      c.color,
+      c.createdAt,
+      c.updatedAt,
+      JSON.stringify(c.points),
+    ]
+      .map(escapeCsvCell)
+      .join(','),
+  );
+
+  return [headers.map(escapeCsvCell).join(','), ...rows].join('\r\n');
+}
+
+function normalizePolygonRing(rawRing: unknown): GeoPoint[] {
+  if (!Array.isArray(rawRing)) return [];
+  const pts: GeoPoint[] = [];
+  for (const coord of rawRing) {
+    if (!Array.isArray(coord) || coord.length < 2) continue;
+    const lng = Number(coord[0]);
+    const lat = Number(coord[1]);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      pts.push({ lat, lng });
+    }
+  }
+  if (pts.length >= 2) {
+    const first = pts[0];
+    const last = pts[pts.length - 1];
+    if (first.lat === last.lat && first.lng === last.lng) {
+      pts.pop();
+    }
+  }
+  return pts;
+}
+
+export function importClustersFromGeoJSON(text: string): ClusterBoundary[] {
+  const data = JSON.parse(text) as {
+    type?: string;
+    features?: Array<{
+      geometry?: { type?: string; coordinates?: unknown };
+      properties?: Record<string, unknown>;
+    }>;
+  };
+  const features =
+    data.type === 'FeatureCollection' && Array.isArray(data.features)
+      ? data.features
+      : data.type === 'Feature'
+        ? [data as unknown as NonNullable<typeof data.features>[number]]
+        : [];
+  const now = new Date().toISOString();
+  const result: ClusterBoundary[] = [];
+
+  for (const f of features) {
+    if (!f.geometry) continue;
+    let ring: GeoPoint[] = [];
+    if (f.geometry.type === 'Polygon' && Array.isArray(f.geometry.coordinates)) {
+      ring = normalizePolygonRing(f.geometry.coordinates[0]);
+    } else if (
+      f.geometry.type === 'MultiPolygon' &&
+      Array.isArray(f.geometry.coordinates) &&
+      Array.isArray(f.geometry.coordinates[0])
+    ) {
+      ring = normalizePolygonRing(
+        (f.geometry.coordinates[0] as unknown[])[0],
+      );
+    }
+    if (ring.length < 3) continue;
+
+    const props = f.properties ?? {};
+    result.push({
+      id: makeId(),
+      name: String(props.name ?? props.title ?? `Cluster#${result.length + 1}`),
+      code: String(props.code ?? ''),
+      color: String(props.color ?? '#7c3aed'),
+      fillOpacity: Number(props.fillOpacity) || 0.22,
+      points: ring,
+      homepass: String(props.homepass ?? ''),
+      status: normalizeStatus(props.status),
+      surveyor: String(props.surveyor ?? ''),
+      tags: parseTags(props.tags),
+      description: String(props.description ?? props.desc ?? ''),
+      createdAt: String(props.createdAt ?? now),
+      updatedAt: now,
+    });
+  }
+  return result;
+}
+
+export function importClustersFromKML(text: string): ClusterBoundary[] {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(text, 'text/xml');
+  const placemarks = Array.from(doc.getElementsByTagName('Placemark'));
+  const now = new Date().toISOString();
+  const result: ClusterBoundary[] = [];
+
+  for (const pm of placemarks) {
+    const polygonEl = pm.getElementsByTagName('Polygon')[0];
+    if (!polygonEl) continue;
+    const coordEl = polygonEl.getElementsByTagName('coordinates')[0];
+    if (!coordEl?.textContent) continue;
+
+    const tokens = coordEl.textContent.trim().split(/\s+/);
+    const points: GeoPoint[] = [];
+    for (const token of tokens) {
+      const parts = token.split(',');
+      if (parts.length < 2) continue;
+      const lng = Number(parts[0]);
+      const lat = Number(parts[1]);
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        points.push({ lat, lng });
+      }
+    }
+    if (points.length >= 2) {
+      const first = points[0];
+      const last = points[points.length - 1];
+      if (first.lat === last.lat && first.lng === last.lng) {
+        points.pop();
+      }
+    }
+    if (points.length < 3) continue;
+
+    const name =
+      pm.getElementsByTagName('name')[0]?.textContent?.trim() ||
+      `Cluster#${result.length + 1}`;
+    const description =
+      pm.getElementsByTagName('description')[0]?.textContent?.trim() || '';
+
+    const extMap = new Map<string, string>();
+    const dataEls = Array.from(pm.getElementsByTagName('Data'));
+    for (const d of dataEls) {
+      const k = d.getAttribute('name')?.trim().toLowerCase();
+      const v = d.getElementsByTagName('value')[0]?.textContent?.trim() ?? '';
+      if (k) extMap.set(k, v);
+    }
+
+    result.push({
+      id: makeId(),
+      name,
+      code: extMap.get('code') ?? '',
+      color: extMap.get('color') || '#7c3aed',
+      fillOpacity: 0.22,
+      points,
+      homepass: extMap.get('homepass') ?? '',
+      status: normalizeStatus(extMap.get('status')),
+      surveyor: extMap.get('surveyor') ?? '',
+      tags: parseTags(extMap.get('tags') ?? ''),
+      description,
       createdAt: now,
       updatedAt: now,
     });
