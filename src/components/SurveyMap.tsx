@@ -1,0 +1,185 @@
+import { useEffect, useRef } from 'react';
+import L from 'leaflet';
+import type { BaseMapType, SurveyMarker } from '../types/survey';
+
+interface SurveyMapProps {
+  markers: SurveyMarker[];
+  selectedMarkerId: string | null;
+  addMode: boolean;
+  baseMap: BaseMapType;
+  flyToTarget: { lat: number; lng: number; zoom?: number; ts: number } | null;
+  onMapClick: (lat: number, lng: number) => void;
+  onSelectMarker: (id: string) => void;
+  onMarkerDragEnd: (id: string, lat: number, lng: number) => void;
+}
+
+const TILE_LAYERS: Record<
+  BaseMapType,
+  { url: string; attribution: string; maxZoom: number }
+> = {
+  osm: {
+    url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attribution: '&copy; OpenStreetMap contributors',
+    maxZoom: 19,
+  },
+  satellite: {
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    attribution: 'Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics',
+    maxZoom: 19,
+  },
+  topo: {
+    url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
+    attribution: 'Map data: &copy; OpenStreetMap contributors, SRTM | Style: &copy; OpenTopoMap',
+    maxZoom: 17,
+  },
+};
+
+function createPinIcon(color: string, isSelected: boolean): L.DivIcon {
+  const size = isSelected ? 38 : 30;
+  const stroke = isSelected ? '#0f172a' : '#ffffff';
+  const strokeWidth = isSelected ? 2.5 : 2;
+  const shadow = isSelected
+    ? 'filter: drop-shadow(0 4px 10px rgba(15,23,42,0.45));'
+    : 'filter: drop-shadow(0 2px 5px rgba(15,23,42,0.35));';
+
+  const html = `
+    <div style="width:${size}px;height:${size}px;display:flex;align-items:center;justify-content:center;${shadow}transition:transform 0.15s ease;">
+      <svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <path d="M12 2C7.58 2 4 5.58 4 10c0 5.25 6.42 11.15 7.45 12.06a.83.83 0 0 0 1.1 0C13.58 21.15 20 15.25 20 10c0-4.42-3.58-8-8-8Z" fill="${color}" stroke="${stroke}" stroke-width="${strokeWidth}"/>
+        <circle cx="12" cy="10" r="3.2" fill="#ffffff"/>
+      </svg>
+    </div>
+  `;
+
+  return L.divIcon({
+    className: 'custom-pin-wrapper',
+    html,
+    iconSize: [size, size],
+    iconAnchor: [size / 2, size - 2],
+    popupAnchor: [0, -size + 4],
+  });
+}
+
+export function SurveyMap({
+  markers,
+  selectedMarkerId,
+  addMode,
+  baseMap,
+  flyToTarget,
+  onMapClick,
+  onSelectMarker,
+  onMarkerDragEnd,
+}: SurveyMapProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const tileLayerRef = useRef<L.TileLayer | null>(null);
+  const markerLayerRef = useRef<L.LayerGroup | null>(null);
+
+  const onMapClickRef = useRef(onMapClick);
+  const onSelectMarkerRef = useRef(onSelectMarker);
+  const onMarkerDragEndRef = useRef(onMarkerDragEnd);
+
+  useEffect(() => {
+    onMapClickRef.current = onMapClick;
+    onSelectMarkerRef.current = onSelectMarker;
+    onMarkerDragEndRef.current = onMarkerDragEnd;
+  }, [onMapClick, onSelectMarker, onMarkerDragEnd]);
+
+  useEffect(() => {
+    if (!containerRef.current || mapRef.current) return;
+
+    const map = L.map(containerRef.current, {
+      center: [-6.2, 106.816666], // Jakarta default
+      zoom: 12,
+      zoomControl: false,
+    });
+
+    L.control.zoom({ position: 'bottomright' }).addTo(map);
+    L.control.scale({ position: 'bottomleft', imperial: false }).addTo(map);
+
+    const layerGroup = L.layerGroup().addTo(map);
+
+    map.on('click', (e: L.LeafletMouseEvent) => {
+      onMapClickRef.current(e.latlng.lat, e.latlng.lng);
+    });
+
+    mapRef.current = map;
+    markerLayerRef.current = layerGroup;
+
+    return () => {
+      map.remove();
+      mapRef.current = null;
+      markerLayerRef.current = null;
+      tileLayerRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (tileLayerRef.current) {
+      map.removeLayer(tileLayerRef.current);
+    }
+
+    const cfg = TILE_LAYERS[baseMap];
+    const layer = L.tileLayer(cfg.url, {
+      attribution: cfg.attribution,
+      maxZoom: cfg.maxZoom,
+    }).addTo(map);
+    tileLayerRef.current = layer;
+  }, [baseMap]);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    if (addMode) {
+      container.classList.add('add-mode');
+    } else {
+      container.classList.remove('add-mode');
+    }
+  }, [addMode]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !flyToTarget) return;
+    map.flyTo([flyToTarget.lat, flyToTarget.lng], flyToTarget.zoom ?? Math.max(map.getZoom(), 15), {
+      duration: 0.7,
+    });
+  }, [flyToTarget]);
+
+  useEffect(() => {
+    const layerGroup = markerLayerRef.current;
+    if (!layerGroup) return;
+
+    layerGroup.clearLayers();
+
+    for (const m of markers) {
+      const isSelected = m.id === selectedMarkerId;
+      const leafletMarker = L.marker([m.lat, m.lng], {
+        icon: createPinIcon(m.color, isSelected),
+        draggable: isSelected,
+        zIndexOffset: isSelected ? 1000 : 0,
+      });
+
+      leafletMarker.bindTooltip(
+        `<div style="font-weight:600;font-size:12px;">${m.title.replace(/</g, '&lt;')}</div>`,
+        { direction: 'top', offset: [0, -28] },
+      );
+
+      leafletMarker.on('click', (e) => {
+        L.DomEvent.stopPropagation(e);
+        onSelectMarkerRef.current(m.id);
+      });
+
+      leafletMarker.on('dragend', () => {
+        const pos = leafletMarker.getLatLng();
+        onMarkerDragEndRef.current(m.id, pos.lat, pos.lng);
+      });
+
+      leafletMarker.addTo(layerGroup);
+    }
+  }, [markers, selectedMarkerId]);
+
+  return <div ref={containerRef} style={{ width: '100%', height: '100%' }} />;
+}
