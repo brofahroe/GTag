@@ -37,6 +37,13 @@ export interface SurveyMarker {
 
 export type BaseMapType = 'osm' | 'satellite' | 'topo';
 
+export interface UserLocation {
+  lat: number;
+  lng: number;
+  accuracy: number;
+  timestamp: number;
+}
+
 export const STATUS_LABELS: Record<SurveyStatus, string> = {
   pending: 'Perlu Verifikasi',
   verified: 'Terverifikasi',

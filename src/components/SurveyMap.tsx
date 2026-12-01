@@ -1,10 +1,11 @@
 import { useEffect, useRef } from 'react';
 import L from 'leaflet';
-import type { BaseMapType, SurveyMarker } from '../types/survey';
+import type { BaseMapType, SurveyMarker, UserLocation } from '../types/survey';
 
 interface SurveyMapProps {
   markers: SurveyMarker[];
   selectedMarkerId: string | null;
+  userLocation: UserLocation | null;
   addMode: boolean;
   baseMap: BaseMapType;
   flyToTarget: { lat: number; lng: number; zoom?: number; ts: number } | null;
@@ -60,9 +61,24 @@ function createPinIcon(color: string, isSelected: boolean): L.DivIcon {
   });
 }
 
+function createUserLocationIcon(): L.DivIcon {
+  return L.divIcon({
+    className: 'gps-location-wrapper',
+    html: '<div class="gps-dot-container"><span class="gps-dot-pulse"></span><span class="gps-dot-core"></span></div>',
+    iconSize: [22, 22],
+    iconAnchor: [11, 11],
+  });
+}
+
+function formatAccuracy(accuracy: number): string {
+  if (!Number.isFinite(accuracy) || accuracy <= 0) return '—';
+  return accuracy < 10 ? `${accuracy.toFixed(1)} m` : `${Math.round(accuracy)} m`;
+}
+
 export function SurveyMap({
   markers,
   selectedMarkerId,
+  userLocation,
   addMode,
   baseMap,
   flyToTarget,
@@ -74,6 +90,7 @@ export function SurveyMap({
   const mapRef = useRef<L.Map | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
   const markerLayerRef = useRef<L.LayerGroup | null>(null);
+  const userLocationLayerRef = useRef<L.LayerGroup | null>(null);
 
   const onMapClickRef = useRef(onMapClick);
   const onSelectMarkerRef = useRef(onSelectMarker);
@@ -97,6 +114,7 @@ export function SurveyMap({
     L.control.zoom({ position: 'bottomright' }).addTo(map);
     L.control.scale({ position: 'bottomleft', imperial: false }).addTo(map);
 
+    const userLayerGroup = L.layerGroup().addTo(map);
     const layerGroup = L.layerGroup().addTo(map);
 
     map.on('click', (e: L.LeafletMouseEvent) => {
@@ -104,11 +122,13 @@ export function SurveyMap({
     });
 
     mapRef.current = map;
+    userLocationLayerRef.current = userLayerGroup;
     markerLayerRef.current = layerGroup;
 
     return () => {
       map.remove();
       mapRef.current = null;
+      userLocationLayerRef.current = null;
       markerLayerRef.current = null;
       tileLayerRef.current = null;
     };
@@ -180,6 +200,43 @@ export function SurveyMap({
       leafletMarker.addTo(layerGroup);
     }
   }, [markers, selectedMarkerId]);
+
+  useEffect(() => {
+    const userLayer = userLocationLayerRef.current;
+    if (!userLayer) return;
+
+    userLayer.clearLayers();
+    if (!userLocation) return;
+
+    const { lat, lng, accuracy } = userLocation;
+
+    if (Number.isFinite(accuracy) && accuracy > 0) {
+      L.circle([lat, lng], {
+        radius: accuracy,
+        color: '#2563eb',
+        weight: 1.5,
+        opacity: 0.55,
+        fillColor: '#3b82f6',
+        fillOpacity: 0.16,
+        interactive: false,
+      }).addTo(userLayer);
+    }
+
+    const dotMarker = L.marker([lat, lng], {
+      icon: createUserLocationIcon(),
+      interactive: !addMode,
+      zIndexOffset: 900,
+    });
+
+    if (!addMode) {
+      dotMarker.bindTooltip(
+        `<div style="font-weight:600;font-size:12px;">Lokasi Aktual</div><div style="font-size:11px;color:#475569;">Akurasi &plusmn;${formatAccuracy(accuracy)}</div>`,
+        { direction: 'top', offset: [0, -12] },
+      );
+    }
+
+    dotMarker.addTo(userLayer);
+  }, [userLocation, addMode]);
 
   return <div ref={containerRef} style={{ width: '100%', height: '100%' }} />;
 }

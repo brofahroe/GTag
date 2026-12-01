@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   Camera,
   Crosshair,
@@ -24,6 +24,7 @@ import {
   type SurveyCategory,
   type SurveyMarker,
   type SurveyStatus,
+  type UserLocation,
 } from './types/survey';
 import {
   bulkSaveMarkers,
@@ -116,6 +117,7 @@ export default function App() {
     zoom?: number;
     ts: number;
   } | null>(null);
+  const [userLocation, setUserLocation] = useState<UserLocation | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [filterCategory, setFilterCategory] = useState<string>('all');
@@ -127,6 +129,38 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const watchIdRef = useRef<number | null>(null);
+
+  const startLocationWatch = useCallback(() => {
+    if (!navigator.geolocation || watchIdRef.current !== null) return;
+    watchIdRef.current = navigator.geolocation.watchPosition(
+      (pos) => {
+        setUserLocation({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: pos.coords.accuracy,
+          timestamp: pos.timestamp || Date.now(),
+        });
+      },
+      () => {
+        if (watchIdRef.current !== null) {
+          navigator.geolocation.clearWatch(watchIdRef.current);
+          watchIdRef.current = null;
+        }
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 },
+    );
+  }, []);
+
+  useEffect(() => {
+    startLocationWatch();
+    return () => {
+      if (watchIdRef.current !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
+      }
+    };
+  }, [startLocationWatch]);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -265,7 +299,14 @@ export default function App() {
     }
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        const { latitude, longitude } = pos.coords;
+        const { latitude, longitude, accuracy } = pos.coords;
+        setUserLocation({
+          lat: latitude,
+          lng: longitude,
+          accuracy,
+          timestamp: pos.timestamp || Date.now(),
+        });
+        startLocationWatch();
         setFlyToTarget({
           lat: latitude,
           lng: longitude,
@@ -976,6 +1017,7 @@ export default function App() {
         <SurveyMap
           markers={filteredMarkers}
           selectedMarkerId={selectedMarkerId}
+          userLocation={userLocation}
           addMode={addMode}
           baseMap={baseMap}
           flyToTarget={flyToTarget}
@@ -983,6 +1025,59 @@ export default function App() {
           onSelectMarker={handleSelectMarker}
           onMarkerDragEnd={handleMarkerDragEnd}
         />
+
+        {/* GPS Accuracy Indicator */}
+        {userLocation && (
+          <button
+            type="button"
+            onClick={() =>
+              setFlyToTarget({
+                lat: userLocation.lat,
+                lng: userLocation.lng,
+                zoom: 17,
+                ts: Date.now(),
+              })
+            }
+            title="Pusatkan ke lokasi GPS aktual"
+            style={{
+              position: 'absolute',
+              left: 10,
+              bottom: 'max(38px, calc(env(safe-area-inset-bottom) + 34px))',
+              zIndex: 800,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '5px 10px',
+              borderRadius: 9999,
+              border: '1px solid #e2e8f0',
+              background: 'rgba(255,255,255,0.95)',
+              color: '#0f172a',
+              fontSize: 11.5,
+              fontWeight: 600,
+              boxShadow: '0 2px 8px rgba(15,23,42,0.14)',
+              cursor: 'pointer',
+            }}
+          >
+            <span
+              style={{
+                width: 8,
+                height: 8,
+                borderRadius: '50%',
+                background:
+                  userLocation.accuracy <= 15
+                    ? '#10b981'
+                    : userLocation.accuracy <= 50
+                      ? '#f59e0b'
+                      : '#ef4444',
+              }}
+            />
+            GPS &plusmn;
+            {userLocation.accuracy < 10
+              ? userLocation.accuracy.toFixed(1)
+              : Math.round(userLocation.accuracy)}{' '}
+            m
+          </button>
+        )}
 
         {/* Mobile Floating Action Buttons */}
         <div className="mobile-fab">
