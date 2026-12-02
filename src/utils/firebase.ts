@@ -9,9 +9,9 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 import type {
-  CableTag,
   ClusterBoundary,
   GeoPoint,
+  HomePassTag,
   PhotoAttachment,
   SurveyMarker,
 } from '../types/survey';
@@ -59,7 +59,7 @@ service cloud.firestore {
       }
     }
 
-    match /cables/{cableId} {
+    match /homepasses/{hpId} {
       allow read, write: if isSignedIn();
       match /photos/{photoId} {
         allow read, write: if isSignedIn();
@@ -90,7 +90,7 @@ export function getFirestoreDb(): Firestore {
 }
 
 async function syncPhotoSubcollection(
-  parentCollection: 'markers' | 'cables',
+  parentCollection: 'markers' | 'homepasses',
   parentId: string,
   photos: PhotoAttachment[],
 ): Promise<void> {
@@ -119,7 +119,7 @@ async function syncPhotoSubcollection(
 }
 
 async function loadPhotoSubcollection(
-  parentCollection: 'markers' | 'cables',
+  parentCollection: 'markers' | 'homepasses',
   parentId: string,
 ): Promise<PhotoAttachment[]> {
   const db = getFirestoreDb();
@@ -167,35 +167,36 @@ export async function deleteMarkerFromFirebase(id: string): Promise<void> {
   await deleteDoc(doc(db, 'markers', id));
 }
 
-export async function saveCableToFirebase(cable: CableTag): Promise<void> {
+export async function saveHomePassToFirebase(hp: HomePassTag): Promise<void> {
   const db = getFirestoreDb();
-  await setDoc(doc(db, 'cables', cable.id), {
-    id: cable.id,
-    title: cable.title,
-    categoryId: cable.categoryId,
-    color: cable.color,
-    length: cable.length ?? '',
-    startPoint: cable.startPoint ?? '',
-    endPoint: cable.endPoint ?? '',
-    location: cable.location ?? '',
-    lat: cable.lat,
-    lng: cable.lng,
-    status: cable.status,
-    surveyor: cable.surveyor ?? '',
-    tags: cable.tags ?? [],
-    description: cable.description ?? '',
-    photoCount: cable.photos.length,
-    createdAt: cable.createdAt,
-    updatedAt: cable.updatedAt,
+  await setDoc(doc(db, 'homepasses', hp.id), {
+    id: hp.id,
+    title: hp.title,
+    houseNumber: hp.houseNumber ?? '',
+    street: hp.street ?? '',
+    fullAddress: hp.fullAddress ?? '',
+    buildingType: hp.buildingType,
+    color: hp.color,
+    lat: hp.lat,
+    lng: hp.lng,
+    clusterName: hp.clusterName ?? '',
+    fatCode: hp.fatCode ?? '',
+    status: hp.status,
+    surveyor: hp.surveyor ?? '',
+    tags: hp.tags ?? [],
+    description: hp.description ?? '',
+    photoCount: hp.photos.length,
+    createdAt: hp.createdAt,
+    updatedAt: hp.updatedAt,
   });
-  await syncPhotoSubcollection('cables', cable.id, cable.photos);
+  await syncPhotoSubcollection('homepasses', hp.id, hp.photos);
 }
 
-export async function deleteCableFromFirebase(id: string): Promise<void> {
+export async function deleteHomePassFromFirebase(id: string): Promise<void> {
   const db = getFirestoreDb();
-  const photosSnap = await getDocs(collection(db, 'cables', id, 'photos'));
+  const photosSnap = await getDocs(collection(db, 'homepasses', id, 'photos'));
   await Promise.all(photosSnap.docs.map((d) => deleteDoc(d.ref)));
-  await deleteDoc(doc(db, 'cables', id));
+  await deleteDoc(doc(db, 'homepasses', id));
 }
 
 export async function saveClusterToFirebase(
@@ -226,30 +227,30 @@ export async function deleteClusterFromFirebase(id: string): Promise<void> {
 
 export async function pushAllToFirebase(
   markers: SurveyMarker[],
-  cables: CableTag[],
+  homepasses: HomePassTag[] = [],
   clusters: ClusterBoundary[] = [],
-): Promise<{ markers: number; cables: number; clusters: number }> {
+): Promise<{ markers: number; homepasses: number; clusters: number }> {
   await Promise.all([
     ...markers.map((m) => saveMarkerToFirebase(m)),
-    ...cables.map((c) => saveCableToFirebase(c)),
+    ...homepasses.map((hp) => saveHomePassToFirebase(hp)),
     ...clusters.map((cl) => saveClusterToFirebase(cl)),
   ]);
   return {
     markers: markers.length,
-    cables: cables.length,
+    homepasses: homepasses.length,
     clusters: clusters.length,
   };
 }
 
 export async function pullAllFromFirebase(): Promise<{
   markers: SurveyMarker[];
-  cables: CableTag[];
+  homepasses: HomePassTag[];
   clusters: ClusterBoundary[];
 }> {
   const db = getFirestoreDb();
-  const [markersSnap, cablesSnap, clustersSnap] = await Promise.all([
+  const [markersSnap, hpSnap, clustersSnap] = await Promise.all([
     getDocs(collection(db, 'markers')),
-    getDocs(collection(db, 'cables')),
+    getDocs(collection(db, 'homepasses')),
     getDocs(collection(db, 'clusters')),
   ]);
 
@@ -286,30 +287,31 @@ export async function pullAllFromFirebase(): Promise<{
     }),
   );
 
-  const cables = await Promise.all(
-    cablesSnap.docs.map(async (d) => {
+  const homepasses = await Promise.all(
+    hpSnap.docs.map(async (d) => {
       const r = d.data();
       const inlinePhotos = Array.isArray(r.photos)
         ? (r.photos as PhotoAttachment[])
         : [];
       const subPhotos =
         Number(r.photoCount ?? 0) > 0
-          ? await loadPhotoSubcollection('cables', d.id)
+          ? await loadPhotoSubcollection('homepasses', d.id)
           : [];
       const photos = subPhotos.length > 0 ? subPhotos : inlinePhotos;
 
       return {
         id: String(r.id ?? d.id),
-        title: String(r.title ?? 'Tag Kabel'),
-        categoryId: String(r.categoryId ?? 'c24'),
-        color: String(r.color ?? '#2563eb'),
-        length: String(r.length ?? ''),
-        startPoint: String(r.startPoint ?? ''),
-        endPoint: String(r.endPoint ?? ''),
-        location: String(r.location ?? ''),
+        title: String(r.title ?? 'HomePass'),
+        houseNumber: String(r.houseNumber ?? ''),
+        street: String(r.street ?? ''),
+        fullAddress: String(r.fullAddress ?? ''),
+        buildingType: (r.buildingType as HomePassTag['buildingType']) ?? 'rumah',
+        color: String(r.color ?? '#059669'),
         lat: Number(r.lat),
         lng: Number(r.lng),
-        status: (r.status as CableTag['status']) ?? 'pending',
+        clusterName: String(r.clusterName ?? ''),
+        fatCode: String(r.fatCode ?? ''),
+        status: (r.status as HomePassTag['status']) ?? 'pending',
         surveyor: String(r.surveyor ?? ''),
         tags: Array.isArray(r.tags) ? (r.tags as string[]) : [],
         description: String(r.description ?? ''),
@@ -351,7 +353,9 @@ export async function pullAllFromFirebase(): Promise<{
 
   return {
     markers: markers.filter((m) => Number.isFinite(m.lat) && Number.isFinite(m.lng)),
-    cables: cables.filter((c) => Number.isFinite(c.lat) && Number.isFinite(c.lng)),
+    homepasses: homepasses.filter(
+      (hp) => Number.isFinite(hp.lat) && Number.isFinite(hp.lng),
+    ),
     clusters,
   };
 }

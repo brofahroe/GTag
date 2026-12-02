@@ -1,14 +1,14 @@
 import { openDB, type IDBPDatabase } from 'idb';
 import {
   DEFAULT_CATEGORIES,
-  type CableTag,
   type ClusterBoundary,
+  type HomePassTag,
   type SurveyCategory,
   type SurveyMarker,
 } from '../types/survey';
 
 const DB_NAME = 'gtag-db';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 interface GTagDB {
   markers: {
@@ -19,9 +19,9 @@ interface GTagDB {
     key: string;
     value: SurveyCategory;
   };
-  cables: {
+  homepasses: {
     key: string;
-    value: CableTag;
+    value: HomePassTag;
   };
   clusters: {
     key: string;
@@ -41,8 +41,8 @@ function getDB(): Promise<IDBPDatabase<GTagDB>> {
         if (!db.objectStoreNames.contains('categories')) {
           db.createObjectStore('categories', { keyPath: 'id' });
         }
-        if (!db.objectStoreNames.contains('cables')) {
-          db.createObjectStore('cables', { keyPath: 'id' });
+        if (!db.objectStoreNames.contains('homepasses')) {
+          db.createObjectStore('homepasses', { keyPath: 'id' });
         }
         if (!db.objectStoreNames.contains('clusters')) {
           db.createObjectStore('clusters', { keyPath: 'id' });
@@ -131,38 +131,6 @@ export async function deleteCategory(id: string): Promise<void> {
   await db.delete('categories', id);
 }
 
-export async function getAllCables(): Promise<CableTag[]> {
-  const db = await getDB();
-  const items = await db.getAll('cables');
-  return items.sort(
-    (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
-  );
-}
-
-export async function saveCable(cable: CableTag): Promise<void> {
-  const db = await getDB();
-  await db.put('cables', cable);
-}
-
-export async function bulkSaveCables(cables: CableTag[]): Promise<void> {
-  const db = await getDB();
-  const tx = db.transaction('cables', 'readwrite');
-  for (const c of cables) {
-    await tx.store.put(c);
-  }
-  await tx.done;
-}
-
-export async function deleteCable(id: string): Promise<void> {
-  const db = await getDB();
-  await db.delete('cables', id);
-}
-
-export async function clearAllCables(): Promise<void> {
-  const db = await getDB();
-  await db.clear('cables');
-}
-
 export async function getAllClusters(): Promise<ClusterBoundary[]> {
   const db = await getDB();
   const items = await db.getAll('clusters');
@@ -193,4 +161,36 @@ export async function deleteCluster(id: string): Promise<void> {
 export async function clearAllClusters(): Promise<void> {
   const db = await getDB();
   await db.clear('clusters');
+}
+
+export async function getAllHomePasses(): Promise<HomePassTag[]> {
+  const db = await getDB();
+  const items = await db.getAll('homepasses');
+  return items.sort(
+    (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
+  );
+}
+
+export async function saveHomePass(hp: HomePassTag): Promise<void> {
+  const db = await getDB();
+  await db.put('homepasses', hp);
+}
+
+export async function bulkSaveHomePasses(items: HomePassTag[]): Promise<void> {
+  const db = await getDB();
+  const tx = db.transaction('homepasses', 'readwrite');
+  for (const hp of items) {
+    await tx.store.put(hp);
+  }
+  await tx.done;
+}
+
+export async function deleteHomePass(id: string): Promise<void> {
+  const db = await getDB();
+  await db.delete('homepasses', id);
+}
+
+export async function clearAllHomePasses(): Promise<void> {
+  const db = await getDB();
+  await db.clear('homepasses');
 }

@@ -1,9 +1,9 @@
-import { useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
-  Cable,
   Camera,
-  MapPin,
+  Home,
   Plus,
+  RefreshCw,
   Save,
   Tag,
   Trash2,
@@ -11,31 +11,34 @@ import {
 } from 'lucide-react';
 import type { RolePermissions } from '../types/auth';
 import {
-  DEFAULT_CABLE_CATEGORIES,
+  HOMEPASS_TYPE_COLORS,
+  HOMEPASS_TYPE_LABELS,
   STATUS_LABELS,
-  type CableTag,
+  type HomePassTag,
+  type HomePassType,
   type PhotoAttachment,
   type SurveyStatus,
 } from '../types/survey';
+import { grabHouseNumberFromMap } from '../utils/geocode';
 
-interface CableDrawerProps {
-  cable: CableTag | null;
+interface HomePassDrawerProps {
+  homepass: HomePassTag | null;
   isNew: boolean;
   allKnownTags: string[];
-  poleTitles: string[];
+  clusterNames: string[];
   permissions: RolePermissions;
-  onSave: (cable: CableTag) => void;
+  onSave: (hp: HomePassTag) => void;
   onDelete: (id: string) => void;
   onClose: () => void;
 }
 
 const COLOR_PRESETS = [
+  '#059669',
   '#2563eb',
   '#0891b2',
-  '#059669',
+  '#7c3aed',
   '#d97706',
   '#dc2626',
-  '#9333ea',
   '#db2777',
   '#475569',
 ];
@@ -78,44 +81,110 @@ async function compressImage(file: File): Promise<PhotoAttachment> {
   });
 }
 
-export function CableDrawer({
-  cable,
+export function HomePassDrawer({
+  homepass,
   isNew,
   allKnownTags,
-  poleTitles,
+  clusterNames,
   permissions,
   onSave,
   onDelete,
   onClose,
-}: CableDrawerProps) {
-  const [title, setTitle] = useState(cable?.title ?? '');
-  const [categoryId, setCategoryId] = useState(
-    cable?.categoryId ?? DEFAULT_CABLE_CATEGORIES[0].id,
+}: HomePassDrawerProps) {
+  const [title, setTitle] = useState(homepass?.title ?? '');
+  const [houseNumber, setHouseNumber] = useState(homepass?.houseNumber ?? '');
+  const [street, setStreet] = useState(homepass?.street ?? '');
+  const [fullAddress, setFullAddress] = useState(homepass?.fullAddress ?? '');
+  const [buildingType, setBuildingType] = useState<HomePassType>(
+    homepass?.buildingType ?? 'rumah',
   );
   const [color, setColor] = useState(
-    cable?.color ?? DEFAULT_CABLE_CATEGORIES[0].color,
+    homepass?.color ?? HOMEPASS_TYPE_COLORS.rumah,
   );
-  const [length, setLength] = useState(cable?.length ?? '');
-  const [startPoint, setStartPoint] = useState(cable?.startPoint ?? '');
-  const [endPoint, setEndPoint] = useState(cable?.endPoint ?? '');
-  const [location, setLocation] = useState(cable?.location ?? '');
-  const [lat, setLat] = useState(cable ? cable.lat.toFixed(6) : '');
-  const [lng, setLng] = useState(cable ? cable.lng.toFixed(6) : '');
-  const [status, setStatus] = useState<SurveyStatus>(cable?.status ?? 'pending');
-  const [surveyor, setSurveyor] = useState(cable?.surveyor ?? '');
-  const [tags, setTags] = useState<string[]>(cable?.tags ?? []);
+  const [lat, setLat] = useState(homepass ? homepass.lat.toFixed(6) : '');
+  const [lng, setLng] = useState(homepass ? homepass.lng.toFixed(6) : '');
+  const [clusterName, setClusterName] = useState(homepass?.clusterName ?? '');
+  const [fatCode, setFatCode] = useState(homepass?.fatCode ?? '');
+  const [status, setStatus] = useState<SurveyStatus>(
+    homepass?.status ?? 'pending',
+  );
+  const [surveyor, setSurveyor] = useState(homepass?.surveyor ?? '');
+  const [tags, setTags] = useState<string[]>(homepass?.tags ?? []);
   const [tagInput, setTagInput] = useState('');
-  const [description, setDescription] = useState(cable?.description ?? '');
-  const [photos, setPhotos] = useState<PhotoAttachment[]>(cable?.photos ?? []);
+  const [description, setDescription] = useState(homepass?.description ?? '');
+  const [photos, setPhotos] = useState<PhotoAttachment[]>(homepass?.photos ?? []);
   const [previewPhoto, setPreviewPhoto] = useState<PhotoAttachment | null>(null);
   const [uploading, setUploading] = useState(false);
 
-  if (!cable) return null;
+  const [grabbing, setGrabbing] = useState(isNew);
+  const [grabInfo, setGrabInfo] = useState<string | null>(null);
+  const userEditedTitleRef = useRef(false);
 
-  const handleCategoryChange = (newCatId: string) => {
-    setCategoryId(newCatId);
-    const cat = DEFAULT_CABLE_CATEGORIES.find((c) => c.id === newCatId);
-    if (cat) setColor(cat.color);
+  useEffect(() => {
+    if (!isNew || !homepass) return;
+    let cancelled = false;
+    async function autoGrab() {
+      if (!homepass) return;
+      try {
+        const res = await grabHouseNumberFromMap(homepass.lat, homepass.lng);
+        if (cancelled) return;
+        const detectedTitle = res.houseNumber || res.buildingName;
+        if (detectedTitle && !userEditedTitleRef.current) {
+          setTitle(detectedTitle);
+          setHouseNumber(res.houseNumber || detectedTitle);
+          setGrabInfo(`No. rumah dari map: "${detectedTitle}"`);
+        } else if (res.street) {
+          setGrabInfo(
+            'No. rumah belum tersedia di OSM untuk titik ini (isi manual / geser pin).',
+          );
+        } else {
+          setGrabInfo('Tidak ditemukan nomor rumah di data map untuk titik ini.');
+        }
+        if (res.street) setStreet((prev) => prev || res.street);
+        if (res.fullAddress) setFullAddress((prev) => prev || res.fullAddress);
+      } finally {
+        if (!cancelled) setGrabbing(false);
+      }
+    }
+    void autoGrab();
+    return () => {
+      cancelled = true;
+    };
+  }, [isNew, homepass]);
+
+  if (!homepass) return null;
+
+  const handleManualGrab = async () => {
+    const parsedLat = Number(lat);
+    const parsedLng = Number(lng);
+    if (!Number.isFinite(parsedLat) || !Number.isFinite(parsedLng)) {
+      alert('Koordinat tidak valid.');
+      return;
+    }
+    setGrabbing(true);
+    setGrabInfo(null);
+    try {
+      const res = await grabHouseNumberFromMap(parsedLat, parsedLng);
+      const detectedTitle = res.houseNumber || res.buildingName;
+      if (detectedTitle) {
+        setTitle(detectedTitle);
+        setHouseNumber(res.houseNumber || detectedTitle);
+        setGrabInfo(`No. rumah diambil dari map: "${detectedTitle}"`);
+      } else {
+        setGrabInfo(
+          'Nomor rumah tidak ditemukan di data OSM pada koordinat ini.',
+        );
+      }
+      if (res.street) setStreet(res.street);
+      if (res.fullAddress) setFullAddress(res.fullAddress);
+    } finally {
+      setGrabbing(false);
+    }
+  };
+
+  const handleTypeChange = (nextType: HomePassType) => {
+    setBuildingType(nextType);
+    setColor(HOMEPASS_TYPE_COLORS[nextType]);
   };
 
   const addTag = (raw: string) => {
@@ -161,18 +230,19 @@ export function CableDrawer({
     const finalTags =
       pendingTag && !tags.includes(pendingTag) ? [...tags, pendingTag] : tags;
 
+    const cleanTitle = title.trim() || 'HomePass';
     onSave({
-      ...cable,
-      title: title.trim() || 'Tag Kabel',
-      categoryId,
+      ...homepass,
+      title: cleanTitle,
+      houseNumber: houseNumber.trim() || cleanTitle,
+      street: street.trim(),
+      fullAddress: fullAddress.trim(),
+      buildingType,
       color,
-      length: length.trim(),
-      startPoint: startPoint.trim(),
-      endPoint: endPoint.trim(),
-      location:
-        location.trim() || `${parsedLat.toFixed(6)}, ${parsedLng.toFixed(6)}`,
       lat: parsedLat,
       lng: parsedLng,
+      clusterName: clusterName.trim(),
+      fatCode: fatCode.trim(),
       status,
       surveyor: surveyor.trim(),
       tags: finalTags,
@@ -200,9 +270,9 @@ export function CableDrawer({
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Cable size={18} color={color} />
+            <Home size={18} color={color} />
             <strong style={{ fontSize: 15 }}>
-              {isNew ? 'Tag Kabel Baru' : 'Detail Tagging Kabel'}
+              {isNew ? 'Tag HomePass Baru' : 'Detail Tag HomePass'}
             </strong>
           </div>
           <button
@@ -246,120 +316,8 @@ export function CableDrawer({
               }}
             >
               <strong>Mode Permit:</strong> Anda dapat memperbarui Status
-              Verifikasi, Catatan, Tags, dan Foto Aktual.
+              Verifikasi, Catatan, Tags, dan Foto dokumentasi.
             </div>
-          )}
-
-          <div>
-            <label style={labelStyle}>Nama / ID Kabel *</label>
-            <input
-              type="text"
-              required
-              disabled={!permissions.canEditCoreFields}
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="Contoh: Cable#1 / Feeder-Utara"
-              style={inputStyle}
-            />
-          </div>
-
-          <div>
-            <label style={labelStyle}>Kategori Kabel *</label>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {DEFAULT_CABLE_CATEGORIES.map((cat) => {
-                const active = categoryId === cat.id;
-                return (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    disabled={!permissions.canEditCoreFields}
-                    onClick={() => handleCategoryChange(cat.id)}
-                    style={{
-                      flex: '1 1 auto',
-                      minWidth: 56,
-                      padding: '8px 10px',
-                      borderRadius: 8,
-                      border: active
-                        ? `2px solid ${cat.color}`
-                        : '1px solid #cbd5e1',
-                      background: active ? cat.color : '#ffffff',
-                      color: active ? '#ffffff' : '#0f172a',
-                      fontWeight: 700,
-                      fontSize: 12.5,
-                      cursor: permissions.canEditCoreFields
-                        ? 'pointer'
-                        : 'not-allowed',
-                      opacity: permissions.canEditCoreFields ? 1 : 0.75,
-                    }}
-                  >
-                    {cat.name}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div>
-            <label style={labelStyle}>Panjang (meter)</label>
-            <div style={{ position: 'relative' }}>
-              <input
-                type="text"
-                inputMode="decimal"
-                disabled={!permissions.canEditCoreFields}
-                value={length}
-                onChange={(e) => setLength(e.target.value)}
-                placeholder="Contoh: 150"
-                style={{ ...inputStyle, paddingRight: 36 }}
-              />
-              <span
-                style={{
-                  position: 'absolute',
-                  right: 10,
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  fontSize: 12,
-                  fontWeight: 600,
-                  color: '#64748b',
-                }}
-              >
-                m
-              </span>
-            </div>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-            <div>
-              <label style={labelStyle}>Start</label>
-              <input
-                type="text"
-                list="gtag-pole-suggestions"
-                disabled={!permissions.canEditCoreFields}
-                value={startPoint}
-                onChange={(e) => setStartPoint(e.target.value)}
-                placeholder="Titik awal (mis. Pole#1)"
-                style={inputStyle}
-              />
-            </div>
-            <div>
-              <label style={labelStyle}>End</label>
-              <input
-                type="text"
-                list="gtag-pole-suggestions"
-                disabled={!permissions.canEditCoreFields}
-                value={endPoint}
-                onChange={(e) => setEndPoint(e.target.value)}
-                placeholder="Titik akhir (mis. Pole#5)"
-                style={inputStyle}
-              />
-            </div>
-          </div>
-
-          {poleTitles.length > 0 && (
-            <datalist id="gtag-pole-suggestions">
-              {poleTitles.map((pt) => (
-                <option key={pt} value={pt} />
-              ))}
-            </datalist>
           )}
 
           <div>
@@ -371,43 +329,141 @@ export function CableDrawer({
                 marginBottom: 4,
               }}
             >
-              <label style={{ ...labelStyle, marginBottom: 0 }}>Lokasi</label>
+              <label style={{ ...labelStyle, marginBottom: 0 }}>
+                No. Rumah / Judul Titik *
+              </label>
               {permissions.canEditCoreFields && (
                 <button
                   type="button"
-                  onClick={() => {
-                    const pLat = Number(lat);
-                    const pLng = Number(lng);
-                    if (Number.isFinite(pLat) && Number.isFinite(pLng)) {
-                      setLocation(`${pLat.toFixed(6)}, ${pLng.toFixed(6)}`);
-                    }
-                  }}
+                  disabled={grabbing}
+                  onClick={() => void handleManualGrab()}
                   style={{
                     background: 'transparent',
                     border: 'none',
-                    color: '#2563eb',
-                    fontSize: 11,
-                    fontWeight: 600,
-                    cursor: 'pointer',
+                    color: '#059669',
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    cursor: grabbing ? 'wait' : 'pointer',
                     display: 'inline-flex',
                     alignItems: 'center',
-                    gap: 3,
+                    gap: 4,
                     padding: 0,
                   }}
                 >
-                  <MapPin size={11} /> Isi Koordinat
+                  <RefreshCw size={12} />
+                  {grabbing ? 'Mengambil dari map...' : 'Grab No. Rumah'}
                 </button>
               )}
             </div>
             <input
               type="text"
+              required
               disabled={!permissions.canEditCoreFields}
-              value={location}
-              onChange={(e) => setLocation(e.target.value)}
-              placeholder="Alamat / patokan / koordinat lokasi..."
+              value={title}
+              onChange={(e) => {
+                userEditedTitleRef.current = true;
+                setTitle(e.target.value);
+                setHouseNumber(e.target.value);
+              }}
+              placeholder="Contoh: 12A / Blok B-5"
+              style={inputStyle}
+            />
+            {(grabbing || grabInfo) && (
+              <div
+                style={{
+                  marginTop: 5,
+                  fontSize: 11,
+                  color: grabbing
+                    ? '#2563eb'
+                    : grabInfo?.startsWith('No. rumah')
+                      ? '#047857'
+                      : '#64748b',
+                  fontWeight: 500,
+                }}
+              >
+                {grabbing ? 'Mencari nomor rumah dari peta OSM...' : grabInfo}
+              </div>
+            )}
+          </div>
+
+          <div>
+            <label style={labelStyle}>Jenis Bangunan</label>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {(Object.keys(HOMEPASS_TYPE_LABELS) as HomePassType[]).map((t) => {
+                const active = buildingType === t;
+                const c = HOMEPASS_TYPE_COLORS[t];
+                return (
+                  <button
+                    key={t}
+                    type="button"
+                    disabled={!permissions.canEditCoreFields}
+                    onClick={() => handleTypeChange(t)}
+                    style={{
+                      padding: '6px 10px',
+                      borderRadius: 8,
+                      border: active ? `2px solid ${c}` : '1px solid #cbd5e1',
+                      background: active ? c : '#ffffff',
+                      color: active ? '#ffffff' : '#0f172a',
+                      fontWeight: 600,
+                      fontSize: 12,
+                      cursor: permissions.canEditCoreFields
+                        ? 'pointer'
+                        : 'not-allowed',
+                      opacity: permissions.canEditCoreFields ? 1 : 0.75,
+                    }}
+                  >
+                    {HOMEPASS_TYPE_LABELS[t]}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <label style={labelStyle}>Nama Jalan / Blok</label>
+            <input
+              type="text"
+              disabled={!permissions.canEditCoreFields}
+              value={street}
+              onChange={(e) => setStreet(e.target.value)}
+              placeholder="Otomatis dari map atau isi manual..."
               style={inputStyle}
             />
           </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <div>
+              <label style={labelStyle}>Cluster</label>
+              <input
+                type="text"
+                list="gtag-cluster-suggestions"
+                disabled={!permissions.canEditCoreFields}
+                value={clusterName}
+                onChange={(e) => setClusterName(e.target.value)}
+                placeholder="Auto-deteksi boundary"
+                style={inputStyle}
+              />
+            </div>
+            <div>
+              <label style={labelStyle}>FAT / ODP Terdekat</label>
+              <input
+                type="text"
+                disabled={!permissions.canEditCoreFields}
+                value={fatCode}
+                onChange={(e) => setFatCode(e.target.value)}
+                placeholder="Contoh: FAT-01"
+                style={inputStyle}
+              />
+            </div>
+          </div>
+
+          {clusterNames.length > 0 && (
+            <datalist id="gtag-cluster-suggestions">
+              {clusterNames.map((cn) => (
+                <option key={cn} value={cn} />
+              ))}
+            </datalist>
+          )}
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
             <div>
@@ -436,7 +492,7 @@ export function CableDrawer({
 
           {!isNew && permissions.canDragPin && (
             <div style={{ fontSize: 11, color: '#64748b', marginTop: -8 }}>
-              Tip: Pin kabel yang dipilih dapat digeser langsung di peta.
+              Tip: Geser pin HomePass langsung di peta lalu klik "Grab No. Rumah" jika ingin memperbarui nomor rumah.
             </div>
           )}
 
@@ -475,12 +531,13 @@ export function CableDrawer({
           </div>
 
           <div>
-            <label style={labelStyle}>Warna Penanda</label>
+            <label style={labelStyle}>Warna Pin</label>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               {COLOR_PRESETS.map((c) => (
                 <button
                   key={c}
                   type="button"
+                  disabled={!permissions.canEditCoreFields}
                   onClick={() => setColor(c)}
                   style={{
                     width: 24,
@@ -488,13 +545,14 @@ export function CableDrawer({
                     borderRadius: '50%',
                     background: c,
                     border: color === c ? '3px solid #0f172a' : '2px solid #e2e8f0',
-                    cursor: 'pointer',
+                    cursor: permissions.canEditCoreFields ? 'pointer' : 'not-allowed',
                     padding: 0,
                   }}
                 />
               ))}
               <input
                 type="color"
+                disabled={!permissions.canEditCoreFields}
                 value={color}
                 onChange={(e) => setColor(e.target.value)}
                 title="Pilih warna kustom"
@@ -504,7 +562,7 @@ export function CableDrawer({
                   padding: 0,
                   border: '1px solid #cbd5e1',
                   borderRadius: 6,
-                  cursor: 'pointer',
+                  cursor: permissions.canEditCoreFields ? 'pointer' : 'not-allowed',
                 }}
               />
             </div>
@@ -600,12 +658,14 @@ export function CableDrawer({
           </div>
 
           <div>
-            <label style={labelStyle}>Catatan / Deskripsi</label>
+            <label style={labelStyle}>Catatan / Alamat Detail</label>
             <textarea
               rows={2}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Catatan kondisi tarikan kabel, slack, joint closure..."
+              placeholder={
+                fullAddress || 'Catatan kondisi rumah, pagar, jalur dropcore...'
+              }
               style={{ ...inputStyle, resize: 'vertical' }}
             />
           </div>
@@ -620,7 +680,7 @@ export function CableDrawer({
               }}
             >
               <label style={{ ...labelStyle, marginBottom: 0 }}>
-                Foto Aktual ({photos.length})
+                Foto Dokumentasi ({photos.length})
               </label>
               <label
                 style={{
@@ -720,7 +780,7 @@ export function CableDrawer({
                 alignItems: 'center',
                 justifyContent: 'center',
                 gap: 6,
-                background: '#2563eb',
+                background: '#059669',
                 color: '#ffffff',
                 border: 'none',
                 borderRadius: 8,
@@ -732,14 +792,14 @@ export function CableDrawer({
               }}
             >
               <Save size={15} />
-              Simpan Kabel
+              Simpan HomePass
             </button>
             {!isNew && permissions.canDelete && (
               <button
                 type="button"
                 onClick={() => {
-                  if (confirm(`Hapus tag kabel "${cable.title}"?`)) {
-                    onDelete(cable.id);
+                  if (confirm(`Hapus HomePass "${homepass.title}"?`)) {
+                    onDelete(homepass.id);
                   }
                 }}
                 style={{
@@ -753,7 +813,7 @@ export function CableDrawer({
                   padding: '10px 12px',
                   cursor: 'pointer',
                 }}
-                title="Hapus tag kabel"
+                title="Hapus HomePass"
               >
                 <Trash2 size={15} />
               </button>

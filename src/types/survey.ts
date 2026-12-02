@@ -44,7 +44,54 @@ export interface UserLocation {
   timestamp: number;
 }
 
-export type ActiveTab = 'markers' | 'cables' | 'clusters';
+export type ActiveTab = 'markers' | 'homepasses' | 'clusters';
+
+export type HomePassType =
+  | 'rumah'
+  | 'ruko'
+  | 'kantor'
+  | 'apartemen'
+  | 'kos'
+  | 'lainnya';
+
+export const HOMEPASS_TYPE_LABELS: Record<HomePassType, string> = {
+  rumah: 'Rumah',
+  ruko: 'Ruko / Toko',
+  kantor: 'Kantor',
+  apartemen: 'Apartemen',
+  kos: 'Kos / Kontrakan',
+  lainnya: 'Lainnya',
+};
+
+export const HOMEPASS_TYPE_COLORS: Record<HomePassType, string> = {
+  rumah: '#059669',
+  ruko: '#2563eb',
+  kantor: '#7c3aed',
+  apartemen: '#0891b2',
+  kos: '#d97706',
+  lainnya: '#475569',
+};
+
+export interface HomePassTag {
+  id: string;
+  title: string;
+  houseNumber: string;
+  street: string;
+  fullAddress: string;
+  buildingType: HomePassType;
+  color: string;
+  lat: number;
+  lng: number;
+  clusterName: string;
+  fatCode: string;
+  status: SurveyStatus;
+  surveyor: string;
+  tags: string[];
+  description: string;
+  photos: PhotoAttachment[];
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface GeoPoint {
   lat: number;
@@ -66,34 +113,6 @@ export interface ClusterBoundary {
   createdAt: string;
   updatedAt: string;
 }
-
-export interface CableTag {
-  id: string;
-  title: string;
-  categoryId: string;
-  color: string;
-  length: string;
-  startPoint: string;
-  endPoint: string;
-  location: string;
-  lat: number;
-  lng: number;
-  status: SurveyStatus;
-  surveyor: string;
-  tags: string[];
-  description: string;
-  photos: PhotoAttachment[];
-  createdAt: string;
-  updatedAt: string;
-}
-
-export const DEFAULT_CABLE_CATEGORIES: SurveyCategory[] = [
-  { id: 'c24', name: 'C24', color: '#2563eb' },
-  { id: 'c36', name: 'C36', color: '#0891b2' },
-  { id: 'c48', name: 'C48', color: '#059669' },
-  { id: 'c96', name: 'C96', color: '#d97706' },
-  { id: 'c144', name: 'C144', color: '#dc2626' },
-];
 
 export type SyncProviderTab = 'database' | 'nextcloud' | 'gdrive';
 
@@ -118,7 +137,7 @@ export interface SyncPayload {
   version: number;
   exportedAt: string;
   markers: SurveyMarker[];
-  cables: CableTag[];
+  homepasses?: HomePassTag[];
   clusters?: ClusterBoundary[];
   categories: SurveyCategory[];
 }

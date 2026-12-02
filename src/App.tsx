@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
-  Cable,
   Camera,
   Check,
   Cloud,
   Crosshair,
   Download,
   Filter,
+  Home,
   Layers,
   LogOut,
   MapPin,
@@ -32,66 +32,68 @@ import {
   type UserRole,
 } from './types/auth';
 import {
-  DEFAULT_CABLE_CATEGORIES,
+  HOMEPASS_TYPE_COLORS,
+  HOMEPASS_TYPE_LABELS,
   STATUS_COLORS,
   STATUS_LABELS,
   type ActiveTab,
   type BaseMapType,
-  type CableTag,
   type ClusterBoundary,
   type GeoPoint,
+  type HomePassTag,
+  type HomePassType,
   type SurveyCategory,
   type SurveyMarker,
   type SurveyStatus,
   type UserLocation,
 } from './types/survey';
 import {
-  bulkSaveCables,
   bulkSaveClusters,
+  bulkSaveHomePasses,
   bulkSaveMarkers,
-  clearAllCables,
   clearAllClusters,
+  clearAllHomePasses,
   clearAllMarkers,
-  deleteCable,
   deleteCategory,
   deleteCluster,
+  deleteHomePass,
   deleteMarker,
-  getAllCables,
   getAllCategories,
   getAllClusters,
+  getAllHomePasses,
   getAllMarkers,
-  saveCable,
   saveCategory,
   saveCluster,
+  saveHomePass,
   saveMarker,
 } from './utils/db';
 import {
-  exportCablesToCSV,
-  exportCablesToGeoJSON,
-  exportCablesToKML,
   exportClustersToCSV,
   exportClustersToGeoJSON,
   exportClustersToKML,
+  exportHomePassesToCSV,
+  exportHomePassesToGeoJSON,
+  exportHomePassesToKML,
   exportToCSV,
   exportToGeoJSON,
   exportToKML,
-  importCablesFromCSV,
-  importCablesFromGeoJSON,
-  importCablesFromKML,
   importClustersFromGeoJSON,
   importClustersFromKML,
+  importHomePassesFromCSV,
+  importHomePassesFromGeoJSON,
+  importHomePassesFromKML,
   importFromCSV,
   importFromGeoJSON,
   importFromKML,
   triggerDownload,
 } from './utils/io';
 import {
-  deleteCableFromFirebase,
   deleteClusterFromFirebase,
+  deleteHomePassFromFirebase,
   deleteMarkerFromFirebase,
   pullAllFromFirebase,
-  saveCableToFirebase,
   saveClusterToFirebase,
+  saveHomePassToFirebase,
   saveMarkerToFirebase,
 } from './utils/firebase';
 import {
@@ -110,7 +112,7 @@ import {
 import { loadSyncSettings } from './utils/sync';
 import { SurveyMap } from './components/SurveyMap';
 import { MarkerDrawer } from './components/MarkerDrawer';
-import { CableDrawer } from './components/CableDrawer';
+import { HomePassDrawer } from './components/HomePassDrawer';
 import { ClusterDrawer } from './components/ClusterDrawer';
 import { CategoryModal } from './components/CategoryModal';
 import { SyncModal } from './components/SyncModal';
@@ -193,41 +195,47 @@ function createEmptyMarker(
   };
 }
 
-function getNextCableTitle(existingCables: CableTag[]): string {
+function getNextHomePassTitle(existingHomePasses: HomePassTag[]): string {
   let maxNum = 0;
-  for (const c of existingCables) {
-    const match = /^Cable#(\d+)$/i.exec(c.title.trim());
+  for (const hp of existingHomePasses) {
+    const match = /^HP#(\d+)$/i.exec(hp.title.trim());
     if (match) {
       const n = Number(match[1]);
       if (n > maxNum) maxNum = n;
     }
   }
-  const nextNum = Math.max(maxNum + 1, existingCables.length + 1);
-  return `Cable#${nextNum}`;
+  const nextNum = Math.max(maxNum + 1, existingHomePasses.length + 1);
+  return `HP#${nextNum}`;
 }
 
-function createEmptyCable(
+function createEmptyHomePass(
   lat: number,
   lng: number,
-  existingCables: CableTag[],
+  existingHomePasses: HomePassTag[],
+  clusters: ClusterBoundary[],
   defaultSurveyor = '',
-): CableTag {
-  const defaultCat = DEFAULT_CABLE_CATEGORIES[0];
+): HomePassTag {
+  const containingCluster = clusters.find((cl) =>
+    isPointInPolygon({ lat, lng }, cl.points),
+  );
   const now = new Date().toISOString();
   return {
     id:
       typeof crypto !== 'undefined' && crypto.randomUUID
         ? crypto.randomUUID()
-        : `cb_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-    title: getNextCableTitle(existingCables),
-    categoryId: defaultCat.id,
-    color: defaultCat.color,
-    length: '',
-    startPoint: '',
-    endPoint: '',
-    location: `${lat.toFixed(6)}, ${lng.toFixed(6)}`,
+        : `hp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    title: getNextHomePassTitle(existingHomePasses),
+    houseNumber: '',
+    street: '',
+    fullAddress: '',
+    buildingType: 'rumah',
+    color: HOMEPASS_TYPE_COLORS.rumah,
     lat,
     lng,
+    clusterName: containingCluster
+      ? containingCluster.code || containingCluster.name
+      : '',
+    fatCode: '',
     status: 'pending',
     surveyor: defaultSurveyor,
     tags: [],
@@ -388,7 +396,7 @@ function AuthenticatedApp({
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('markers');
   const [markers, setMarkers] = useState<SurveyMarker[]>([]);
-  const [cables, setCables] = useState<CableTag[]>([]);
+  const [homepasses, setHomepasses] = useState<HomePassTag[]>([]);
   const [clusters, setClusters] = useState<ClusterBoundary[]>([]);
   const [categories, setCategories] = useState<SurveyCategory[]>([]);
   const [loading, setLoading] = useState(true);
@@ -404,8 +412,10 @@ function AuthenticatedApp({
   const [baseMap, setBaseMap] = useState<BaseMapType>('osm');
   const [selectedMarkerId, setSelectedMarkerId] = useState<string | null>(null);
   const [draftMarker, setDraftMarker] = useState<SurveyMarker | null>(null);
-  const [selectedCableId, setSelectedCableId] = useState<string | null>(null);
-  const [draftCable, setDraftCable] = useState<CableTag | null>(null);
+  const [selectedHomePassId, setSelectedHomePassId] = useState<string | null>(
+    null,
+  );
+  const [draftHomePass, setDraftHomePass] = useState<HomePassTag | null>(null);
   const [selectedClusterId, setSelectedClusterId] = useState<string | null>(null);
   const [draftCluster, setDraftCluster] = useState<ClusterBoundary | null>(null);
   const [drawingClusterPoints, setDrawingClusterPoints] = useState<GeoPoint[]>([]);
@@ -427,7 +437,7 @@ function AuthenticatedApp({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [filterCategory, setFilterCategory] = useState<string>('all');
-  const [filterCableCategory, setFilterCableCategory] = useState<string>('all');
+  const [filterHomePassType, setFilterHomePassType] = useState<string>('all');
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [filterTag, setFilterTag] = useState<string>('all');
 
@@ -511,17 +521,17 @@ function AuthenticatedApp({
   useEffect(() => {
     let cancelled = false;
     async function init() {
-      const [loadedCats, loadedMarkers, loadedCables, loadedClusters] =
+      const [loadedCats, loadedMarkers, loadedHomePasses, loadedClusters] =
         await Promise.all([
           getAllCategories(),
           getAllMarkers(),
-          getAllCables(),
+          getAllHomePasses(),
           getAllClusters(),
         ]);
       if (cancelled) return;
       setCategories(loadedCats);
       setMarkers(loadedMarkers);
-      setCables(loadedCables);
+      setHomepasses(loadedHomePasses);
       setClusters(loadedClusters);
       setLoading(false);
 
@@ -558,24 +568,24 @@ function AuthenticatedApp({
             }
           }
 
-          if (remote.cables.length > 0) {
-            const mergedMap = new Map(loadedCables.map((c) => [c.id, c]));
-            const toPersist: CableTag[] = [];
-            for (const rc of remote.cables) {
-              const local = mergedMap.get(rc.id);
+          if (remote.homepasses.length > 0) {
+            const mergedMap = new Map(loadedHomePasses.map((hp) => [hp.id, hp]));
+            const toPersist: HomePassTag[] = [];
+            for (const rhp of remote.homepasses) {
+              const local = mergedMap.get(rhp.id);
               if (
                 !local ||
-                new Date(rc.updatedAt).getTime() >=
+                new Date(rhp.updatedAt).getTime() >=
                   new Date(local.updatedAt).getTime()
               ) {
-                mergedMap.set(rc.id, rc);
-                toPersist.push(rc);
+                mergedMap.set(rhp.id, rhp);
+                toPersist.push(rhp);
               }
             }
             if (toPersist.length > 0) {
-              await bulkSaveCables(toPersist);
+              await bulkSaveHomePasses(toPersist);
               if (!cancelled) {
-                setCables(
+                setHomepasses(
                   Array.from(mergedMap.values()).sort(
                     (a, b) =>
                       new Date(b.updatedAt).getTime() -
@@ -631,8 +641,8 @@ function AuthenticatedApp({
         if (t.trim()) set.add(t.trim());
       }
     }
-    for (const c of cables) {
-      for (const t of c.tags) {
+    for (const hp of homepasses) {
+      for (const t of hp.tags) {
         if (t.trim()) set.add(t.trim());
       }
     }
@@ -642,17 +652,16 @@ function AuthenticatedApp({
       }
     }
     return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [markers, cables, clusters]);
+  }, [markers, homepasses, clusters]);
 
-  const poleTitles = useMemo(
+  const clusterNames = useMemo(
     () =>
-      Array.from(new Set(markers.map((m) => m.title.trim()).filter(Boolean))),
-    [markers],
-  );
-
-  const cableCatMap = useMemo(
-    () => new Map(DEFAULT_CABLE_CATEGORIES.map((c) => [c.id, c])),
-    [],
+      Array.from(
+        new Set(
+          clusters.map((cl) => (cl.code || cl.name).trim()).filter(Boolean),
+        ),
+      ),
+    [clusters],
   );
 
   const filteredMarkers = useMemo(() => {
@@ -680,37 +689,38 @@ function AuthenticatedApp({
     });
   }, [markers, searchQuery, filterCategory, filterStatus, filterTag]);
 
-  const filteredCables = useMemo(() => {
+  const filteredHomePasses = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return cables.filter((c) => {
-      if (filterCableCategory !== 'all' && c.categoryId !== filterCableCategory) {
+    return homepasses.filter((hp) => {
+      if (
+        filterHomePassType !== 'all' &&
+        hp.buildingType !== filterHomePassType
+      ) {
         return false;
       }
-      if (filterStatus !== 'all' && c.status !== filterStatus) {
+      if (filterStatus !== 'all' && hp.status !== filterStatus) {
         return false;
       }
-      if (filterTag !== 'all' && !c.tags.includes(filterTag)) {
+      if (filterTag !== 'all' && !hp.tags.includes(filterTag)) {
         return false;
       }
       if (!q) return true;
-      const catName = cableCatMap.get(c.categoryId)?.name ?? c.categoryId;
       return (
-        c.title.toLowerCase().includes(q) ||
-        catName.toLowerCase().includes(q) ||
-        c.length.toLowerCase().includes(q) ||
-        c.startPoint.toLowerCase().includes(q) ||
-        c.endPoint.toLowerCase().includes(q) ||
-        c.location.toLowerCase().includes(q) ||
-        c.surveyor.toLowerCase().includes(q) ||
-        c.description.toLowerCase().includes(q) ||
-        c.tags.some((t) => t.toLowerCase().includes(q))
+        hp.title.toLowerCase().includes(q) ||
+        hp.houseNumber.toLowerCase().includes(q) ||
+        hp.street.toLowerCase().includes(q) ||
+        hp.fullAddress.toLowerCase().includes(q) ||
+        hp.clusterName.toLowerCase().includes(q) ||
+        hp.fatCode.toLowerCase().includes(q) ||
+        hp.surveyor.toLowerCase().includes(q) ||
+        hp.description.toLowerCase().includes(q) ||
+        hp.tags.some((t) => t.toLowerCase().includes(q))
       );
     });
   }, [
-    cables,
-    cableCatMap,
+    homepasses,
     searchQuery,
-    filterCableCategory,
+    filterHomePassType,
     filterStatus,
     filterTag,
   ]);
@@ -742,11 +752,11 @@ function AuthenticatedApp({
     return markers.find((m) => m.id === selectedMarkerId) ?? null;
   }, [draftMarker, selectedMarkerId, markers]);
 
-  const activeCable = useMemo(() => {
-    if (draftCable) return draftCable;
-    if (!selectedCableId) return null;
-    return cables.find((c) => c.id === selectedCableId) ?? null;
-  }, [draftCable, selectedCableId, cables]);
+  const activeHomePass = useMemo(() => {
+    if (draftHomePass) return draftHomePass;
+    if (!selectedHomePassId) return null;
+    return homepasses.find((hp) => hp.id === selectedHomePassId) ?? null;
+  }, [draftHomePass, selectedHomePassId, homepasses]);
 
   const activeCluster = useMemo(() => {
     if (draftCluster) return draftCluster;
@@ -760,29 +770,36 @@ function AuthenticatedApp({
       setDrawingClusterPoints((prev) => [...prev, { lat, lng }]);
       return;
     }
-    if (activeTab === 'cables') {
-      const newCable = createEmptyCable(lat, lng, cables, defaultSurveyorName);
-      setDraftCable(newCable);
-      setSelectedCableId(null);
+    if (activeTab === 'homepasses') {
+      const newHp = createEmptyHomePass(
+        lat,
+        lng,
+        homepasses,
+        clusters,
+        defaultSurveyorName,
+      );
+      setDraftHomePass(newHp);
+      setSelectedHomePassId(null);
       setDraftMarker(null);
       setSelectedMarkerId(null);
       setDraftCluster(null);
       setSelectedClusterId(null);
-    } else {
-      const newMarker = createEmptyMarker(
-        lat,
-        lng,
-        categories,
-        markers,
-        defaultSurveyorName,
-      );
-      setDraftMarker(newMarker);
-      setSelectedMarkerId(null);
-      setDraftCable(null);
-      setSelectedCableId(null);
-      setDraftCluster(null);
-      setSelectedClusterId(null);
+      setAddMode(false);
+      return;
     }
+    const newMarker = createEmptyMarker(
+      lat,
+      lng,
+      categories,
+      markers,
+      defaultSurveyorName,
+    );
+    setDraftMarker(newMarker);
+    setSelectedMarkerId(null);
+    setDraftHomePass(null);
+    setSelectedHomePassId(null);
+    setDraftCluster(null);
+    setSelectedClusterId(null);
     setAddMode(false);
   };
 
@@ -800,8 +817,8 @@ function AuthenticatedApp({
     setSelectedClusterId(null);
     setDraftMarker(null);
     setSelectedMarkerId(null);
-    setDraftCable(null);
-    setSelectedCableId(null);
+    setDraftHomePass(null);
+    setSelectedHomePassId(null);
     setDrawingClusterPoints([]);
     setAddMode(false);
   };
@@ -809,8 +826,8 @@ function AuthenticatedApp({
   const handleSelectMarker = (id: string) => {
     setActiveTab('markers');
     setDraftMarker(null);
-    setDraftCable(null);
-    setSelectedCableId(null);
+    setDraftHomePass(null);
+    setSelectedHomePassId(null);
     setDraftCluster(null);
     setSelectedClusterId(null);
     setSelectedMarkerId(id);
@@ -824,18 +841,18 @@ function AuthenticatedApp({
     }
   };
 
-  const handleSelectCable = (id: string) => {
-    setActiveTab('cables');
-    setDraftCable(null);
+  const handleSelectHomePass = (id: string) => {
+    setActiveTab('homepasses');
+    setDraftHomePass(null);
     setDraftMarker(null);
     setSelectedMarkerId(null);
     setDraftCluster(null);
     setSelectedClusterId(null);
-    setSelectedCableId(id);
+    setSelectedHomePassId(id);
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
       setSidebarOpen(false);
     }
-    const found = cables.find((c) => c.id === id);
+    const found = homepasses.find((hp) => hp.id === id);
     if (found) {
       hasCenteredOnInitialLocationRef.current = true;
       setFlyToTarget({ lat: found.lat, lng: found.lng, ts: Date.now() });
@@ -847,8 +864,8 @@ function AuthenticatedApp({
     setDraftCluster(null);
     setDraftMarker(null);
     setSelectedMarkerId(null);
-    setDraftCable(null);
-    setSelectedCableId(null);
+    setDraftHomePass(null);
+    setSelectedHomePassId(null);
     setSelectedClusterId(id);
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
       setSidebarOpen(false);
@@ -910,60 +927,61 @@ function AuthenticatedApp({
     }
   };
 
-  const handleSaveCable = async (saved: CableTag) => {
+  const handleSaveHomePass = async (saved: HomePassTag) => {
     try {
-      await saveCable(saved);
-      setCables((prev) => {
-        const exists = prev.some((c) => c.id === saved.id);
+      await saveHomePass(saved);
+      setHomepasses((prev) => {
+        const exists = prev.some((hp) => hp.id === saved.id);
         if (exists) {
-          return prev.map((c) => (c.id === saved.id ? saved : c));
+          return prev.map((hp) => (hp.id === saved.id ? saved : hp));
         }
         return [saved, ...prev];
       });
-      setDraftCable(null);
-      setSelectedCableId(null);
-      showToast(`Tag kabel "${saved.title}" disimpan`);
+      setDraftHomePass(null);
+      setSelectedHomePassId(null);
+      showToast(`HomePass "${saved.title}" disimpan`);
       if (firebaseAutoSync) {
-        void saveCableToFirebase(saved).catch(() => undefined);
+        void saveHomePassToFirebase(saved).catch(() => undefined);
       }
     } catch (err) {
       showToast(
-        err instanceof Error ? `Gagal menyimpan kabel: ${err.message}` : 'Gagal menyimpan kabel',
+        err instanceof Error
+          ? `Gagal menyimpan HomePass: ${err.message}`
+          : 'Gagal menyimpan HomePass',
       );
     }
   };
 
-  const handleDeleteCable = async (id: string) => {
-    await deleteCable(id);
-    setCables((prev) => prev.filter((c) => c.id !== id));
-    if (selectedCableId === id) setSelectedCableId(null);
-    showToast('Tag kabel dihapus');
+  const handleDeleteHomePass = async (id: string) => {
+    await deleteHomePass(id);
+    setHomepasses((prev) => prev.filter((hp) => hp.id !== id));
+    if (selectedHomePassId === id) setSelectedHomePassId(null);
+    showToast('Tag HomePass dihapus');
     if (firebaseAutoSync) {
-      void deleteCableFromFirebase(id).catch(() => undefined);
+      void deleteHomePassFromFirebase(id).catch(() => undefined);
     }
   };
 
-  const handleCableDragEnd = async (id: string, lat: number, lng: number) => {
-    const target = cables.find((c) => c.id === id);
+  const handleHomePassDragEnd = async (id: string, lat: number, lng: number) => {
+    const target = homepasses.find((hp) => hp.id === id);
     if (!target) return;
-    const looksLikeCoords = /^-?\d+\.\d+,\s*-?\d+\.\d+$/.test(
-      target.location.trim(),
+    const containingCluster = clusters.find((cl) =>
+      isPointInPolygon({ lat, lng }, cl.points),
     );
-    const updated: CableTag = {
+    const updated: HomePassTag = {
       ...target,
       lat,
       lng,
-      location:
-        !target.location.trim() || looksLikeCoords
-          ? `${lat.toFixed(6)}, ${lng.toFixed(6)}`
-          : target.location,
+      clusterName: containingCluster
+        ? containingCluster.code || containingCluster.name
+        : target.clusterName,
       updatedAt: new Date().toISOString(),
     };
-    await saveCable(updated);
-    setCables((prev) => prev.map((c) => (c.id === id ? updated : c)));
-    showToast('Posisi tag kabel diperbarui');
+    await saveHomePass(updated);
+    setHomepasses((prev) => prev.map((hp) => (hp.id === id ? updated : hp)));
+    showToast('Posisi HomePass diperbarui');
     if (firebaseAutoSync) {
-      void saveCableToFirebase(updated).catch(() => undefined);
+      void saveHomePassToFirebase(updated).catch(() => undefined);
     }
   };
 
@@ -1058,11 +1076,17 @@ function AuthenticatedApp({
               { lat: latitude, lng: longitude },
             ]);
             showToast('Titik GPS ditambahkan ke poligon cluster');
-          } else if (activeTab === 'cables') {
-            setDraftCable(
-              createEmptyCable(latitude, longitude, cables, defaultSurveyorName),
+          } else if (activeTab === 'homepasses') {
+            setDraftHomePass(
+              createEmptyHomePass(
+                latitude,
+                longitude,
+                homepasses,
+                clusters,
+                defaultSurveyorName,
+              ),
             );
-            setSelectedCableId(null);
+            setSelectedHomePassId(null);
             setDraftMarker(null);
             setSelectedMarkerId(null);
             setDraftCluster(null);
@@ -1079,8 +1103,8 @@ function AuthenticatedApp({
               ),
             );
             setSelectedMarkerId(null);
-            setDraftCable(null);
-            setSelectedCableId(null);
+            setDraftHomePass(null);
+            setSelectedHomePassId(null);
             setDraftCluster(null);
             setSelectedClusterId(null);
             setAddMode(false);
@@ -1129,32 +1153,34 @@ function AuthenticatedApp({
       return;
     }
 
-    if (activeTab === 'cables') {
-      const target = filteredCables;
+    if (activeTab === 'homepasses') {
+      const target = filteredHomePasses;
       if (target.length === 0) {
-        showToast('Tidak ada tag kabel untuk diekspor');
+        showToast('Tidak ada HomePass untuk diekspor');
         return;
       }
       if (format === 'geojson') {
         triggerDownload(
-          exportCablesToGeoJSON(target),
-          `gtag-cables-${stamp}.geojson`,
+          exportHomePassesToGeoJSON(target),
+          `gtag-homepass-${stamp}.geojson`,
           'application/geo+json',
         );
       } else if (format === 'kml') {
         triggerDownload(
-          exportCablesToKML(target),
-          `gtag-cables-${stamp}.kml`,
+          exportHomePassesToKML(target),
+          `gtag-homepass-${stamp}.kml`,
           'application/vnd.google-earth.kml+xml',
         );
       } else {
         triggerDownload(
-          exportCablesToCSV(target),
-          `gtag-cables-${stamp}.csv`,
+          exportHomePassesToCSV(target),
+          `gtag-homepass-${stamp}.csv`,
           'text/csv;charset=utf-8',
         );
       }
-      showToast(`Berhasil ekspor ${target.length} tag kabel (${format.toUpperCase()})`);
+      showToast(
+        `Berhasil ekspor ${target.length} HomePass (${format.toUpperCase()})`,
+      );
       return;
     }
 
@@ -1217,33 +1243,33 @@ function AuthenticatedApp({
         return;
       }
 
-      if (activeTab === 'cables') {
-        let imported: CableTag[] = [];
+      if (activeTab === 'homepasses') {
+        let imported: HomePassTag[] = [];
         if (lower.endsWith('.geojson') || lower.endsWith('.json')) {
-          imported = importCablesFromGeoJSON(text);
+          imported = importHomePassesFromGeoJSON(text);
         } else if (lower.endsWith('.kml')) {
-          imported = importCablesFromKML(text);
+          imported = importHomePassesFromKML(text);
         } else if (lower.endsWith('.csv')) {
-          imported = importCablesFromCSV(text);
+          imported = importHomePassesFromCSV(text);
         } else {
           throw new Error('Format file harus .geojson, .json, .kml, atau .csv');
         }
 
         if (imported.length === 0) {
-          showToast('Tidak ada data kabel valid yang ditemukan di file');
+          showToast('Tidak ada data HomePass valid yang ditemukan di file');
           return;
         }
 
-        await bulkSaveCables(imported);
-        setCables((prev) => [...imported, ...prev]);
+        await bulkSaveHomePasses(imported);
+        setHomepasses((prev) => [...imported, ...prev]);
         hasCenteredOnInitialLocationRef.current = true;
         setFlyToTarget({
           lat: imported[0].lat,
           lng: imported[0].lng,
-          zoom: 16,
+          zoom: 18,
           ts: Date.now(),
         });
-        showToast(`Berhasil impor ${imported.length} tag kabel dari ${file.name}`);
+        showToast(`Berhasil impor ${imported.length} HomePass dari ${file.name}`);
         return;
       }
 
@@ -1309,16 +1335,20 @@ function AuthenticatedApp({
       return;
     }
 
-    if (activeTab === 'cables') {
-      if (cables.length === 0) return;
-      if (!confirm(`Hapus semua ${cables.length} tag kabel dari penyimpanan lokal?`)) {
+    if (activeTab === 'homepasses') {
+      if (homepasses.length === 0) return;
+      if (
+        !confirm(
+          `Hapus semua ${homepasses.length} tag HomePass dari penyimpanan lokal?`,
+        )
+      ) {
         return;
       }
-      await clearAllCables();
-      setCables([]);
-      setSelectedCableId(null);
-      setDraftCable(null);
-      showToast('Semua data tag kabel dihapus');
+      await clearAllHomePasses();
+      setHomepasses([]);
+      setSelectedHomePassId(null);
+      setDraftHomePass(null);
+      showToast('Semua data HomePass dihapus');
       return;
     }
 
@@ -1335,7 +1365,7 @@ function AuthenticatedApp({
 
   const handleMergeRemoteData = async (remote: {
     markers?: SurveyMarker[];
-    cables?: CableTag[];
+    homepasses?: HomePassTag[];
     clusters?: ClusterBoundary[];
   }) => {
     if (Array.isArray(remote.markers) && remote.markers.length > 0) {
@@ -1351,12 +1381,12 @@ function AuthenticatedApp({
         );
       });
     }
-    if (Array.isArray(remote.cables) && remote.cables.length > 0) {
-      await bulkSaveCables(remote.cables);
-      setCables((prev) => {
-        const merged = new Map(prev.map((c) => [c.id, c]));
-        for (const c of remote.cables ?? []) {
-          merged.set(c.id, c);
+    if (Array.isArray(remote.homepasses) && remote.homepasses.length > 0) {
+      await bulkSaveHomePasses(remote.homepasses);
+      setHomepasses((prev) => {
+        const merged = new Map(prev.map((hp) => [hp.id, hp]));
+        for (const hp of remote.homepasses ?? []) {
+          merged.set(hp.id, hp);
         }
         return Array.from(merged.values()).sort(
           (a, b) =>
@@ -1593,7 +1623,7 @@ function AuthenticatedApp({
             </div>
           </div>
 
-          {/* Primary Tabs: Titik / Pole vs Kabel vs Cluster */}
+          {/* Primary Tabs: Titik / Pole vs HomePass vs Cluster */}
           <div
             style={{
               display: 'grid',
@@ -1616,7 +1646,7 @@ function AuthenticatedApp({
                 alignItems: 'center',
                 justifyContent: 'center',
                 gap: 4,
-                padding: '7px 6px',
+                padding: '7px 5px',
                 borderRadius: 8,
                 border:
                   activeTab === 'markers'
@@ -1625,7 +1655,7 @@ function AuthenticatedApp({
                 background: activeTab === 'markers' ? '#ffffff' : 'transparent',
                 color: activeTab === 'markers' ? '#2563eb' : '#475569',
                 fontWeight: 700,
-                fontSize: 12,
+                fontSize: 11.5,
                 cursor: 'pointer',
                 boxShadow:
                   activeTab === 'markers'
@@ -1638,7 +1668,7 @@ function AuthenticatedApp({
             <button
               type="button"
               onClick={() => {
-                setActiveTab('cables');
+                setActiveTab('homepasses');
                 setDrawingClusterPoints([]);
                 setShowExportMenu(false);
               }}
@@ -1647,24 +1677,25 @@ function AuthenticatedApp({
                 alignItems: 'center',
                 justifyContent: 'center',
                 gap: 4,
-                padding: '7px 6px',
+                padding: '7px 5px',
                 borderRadius: 8,
                 border:
-                  activeTab === 'cables'
-                    ? '1px solid #2563eb'
+                  activeTab === 'homepasses'
+                    ? '1px solid #059669'
                     : '1px solid transparent',
-                background: activeTab === 'cables' ? '#ffffff' : 'transparent',
-                color: activeTab === 'cables' ? '#2563eb' : '#475569',
+                background:
+                  activeTab === 'homepasses' ? '#ffffff' : 'transparent',
+                color: activeTab === 'homepasses' ? '#059669' : '#475569',
                 fontWeight: 700,
-                fontSize: 12,
+                fontSize: 11.5,
                 cursor: 'pointer',
                 boxShadow:
-                  activeTab === 'cables'
+                  activeTab === 'homepasses'
                     ? '0 1px 3px rgba(15,23,42,0.08)'
                     : 'none',
               }}
             >
-              <Cable size={13} /> Kabel ({cables.length})
+              <Home size={13} /> HP ({homepasses.length})
             </button>
             <button
               type="button"
@@ -1677,7 +1708,7 @@ function AuthenticatedApp({
                 alignItems: 'center',
                 justifyContent: 'center',
                 gap: 4,
-                padding: '7px 6px',
+                padding: '7px 5px',
                 borderRadius: 8,
                 border:
                   activeTab === 'clusters'
@@ -1686,7 +1717,7 @@ function AuthenticatedApp({
                 background: activeTab === 'clusters' ? '#ffffff' : 'transparent',
                 color: activeTab === 'clusters' ? '#7c3aed' : '#475569',
                 fontWeight: 700,
-                fontSize: 12,
+                fontSize: 11.5,
                 cursor: 'pointer',
                 boxShadow:
                   activeTab === 'clusters'
@@ -1722,8 +1753,8 @@ function AuthenticatedApp({
                 placeholder={
                   activeTab === 'clusters'
                     ? 'Cari nama cluster, kode, homepass, tag...'
-                    : activeTab === 'cables'
-                      ? 'Cari kabel, C24-C144, start, end, lokasi...'
+                    : activeTab === 'homepasses'
+                      ? 'Cari no. rumah, jalan, cluster, FAT...'
                       : 'Cari judul, tag, surveyor, atribut...'
                 }
                 style={{
@@ -1761,18 +1792,20 @@ function AuthenticatedApp({
                 gap: 6,
               }}
             >
-              {activeTab === 'cables' ? (
+              {activeTab === 'homepasses' ? (
                 <select
-                  value={filterCableCategory}
-                  onChange={(e) => setFilterCableCategory(e.target.value)}
+                  value={filterHomePassType}
+                  onChange={(e) => setFilterHomePassType(e.target.value)}
                   style={filterSelectStyle}
                 >
-                  <option value="all">Semua Kabel (C24–C144)</option>
-                  {DEFAULT_CABLE_CATEGORIES.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
+                  <option value="all">Semua Bangunan</option>
+                  {(Object.keys(HOMEPASS_TYPE_LABELS) as HomePassType[]).map(
+                    (t) => (
+                      <option key={t} value={t}>
+                        {HOMEPASS_TYPE_LABELS[t]}
+                      </option>
+                    ),
+                  )}
                 </select>
               ) : activeTab === 'markers' ? (
                 <select
@@ -1854,10 +1887,10 @@ function AuthenticatedApp({
                 Menampilkan <strong>{filteredClusters.length}</strong> dari{' '}
                 <strong>{clusters.length}</strong> cluster
               </span>
-            ) : activeTab === 'cables' ? (
+            ) : activeTab === 'homepasses' ? (
               <span>
-                Menampilkan <strong>{filteredCables.length}</strong> dari{' '}
-                <strong>{cables.length}</strong> kabel
+                Menampilkan <strong>{filteredHomePasses.length}</strong> dari{' '}
+                <strong>{homepasses.length}</strong> HomePass
               </span>
             ) : (
               <span>
@@ -1879,8 +1912,8 @@ function AuthenticatedApp({
               {permissions.canResetAll &&
                 (activeTab === 'clusters'
                   ? clusters.length > 0
-                  : activeTab === 'cables'
-                    ? cables.length > 0
+                  : activeTab === 'homepasses'
+                    ? homepasses.length > 0
                     : markers.length > 0) && (
                 <button
                   type="button"
@@ -1889,8 +1922,8 @@ function AuthenticatedApp({
                   title={
                     activeTab === 'clusters'
                       ? 'Hapus semua boundary cluster'
-                      : activeTab === 'cables'
-                        ? 'Hapus semua tag kabel'
+                      : activeTab === 'homepasses'
+                        ? 'Hapus semua HomePass'
                         : 'Hapus semua titik'
                   }
                 >
@@ -1926,8 +1959,8 @@ function AuthenticatedApp({
                   const insideMarkers = markers.filter((m) =>
                     isPointInPolygon({ lat: m.lat, lng: m.lng }, cl.points),
                   ).length;
-                  const insideCables = cables.filter((c) =>
-                    isPointInPolygon({ lat: c.lat, lng: c.lng }, cl.points),
+                  const insideHomePasses = homepasses.filter((hp) =>
+                    isPointInPolygon({ lat: hp.lat, lng: hp.lng }, cl.points),
                   ).length;
 
                   return (
@@ -2040,7 +2073,7 @@ function AuthenticatedApp({
                         <span>{cl.points.length} titik sudut</span>
                         <span>•</span>
                         <span>
-                          {insideMarkers} Titik, {insideCables} Kabel
+                          {insideMarkers} Titik, {insideHomePasses} HP
                         </span>
                       </div>
 
@@ -2076,36 +2109,35 @@ function AuthenticatedApp({
                   );
                 })
               )
-            ) : activeTab === 'cables' ? (
-              filteredCables.length === 0 ? (
+            ) : activeTab === 'homepasses' ? (
+              filteredHomePasses.length === 0 ? (
                 <div style={emptyStateStyle}>
-                  <Cable size={28} color="#94a3b8" style={{ marginBottom: 8 }} />
+                  <Home size={28} color="#94a3b8" style={{ marginBottom: 8 }} />
                   <div style={{ fontWeight: 600, color: '#334155', marginBottom: 4 }}>
-                    {cables.length === 0
-                      ? 'Belum ada tag kabel'
-                      : 'Tidak ada tag kabel yang cocok'}
+                    {homepasses.length === 0
+                      ? 'Belum ada tag HomePass'
+                      : 'Tidak ada HomePass yang cocok'}
                   </div>
                   <div style={{ fontSize: 12, color: '#64748b' }}>
-                    {cables.length === 0
-                      ? 'Klik "Tambah Kabel" di atas peta lalu klik lokasi di peta, atau gunakan "Tag Kabel di GPS".'
-                      : 'Ubah kata kunci pencarian atau filter kategori/status/tag.'}
+                    {homepasses.length === 0
+                      ? 'Klik "Tag HomePass" lalu klik rumah di peta — nomor rumah otomatis diambil dari peta sebagai judul titik.'
+                      : 'Ubah kata kunci pencarian atau filter bangunan/status/tag.'}
                   </div>
                 </div>
               ) : (
-                filteredCables.map((c) => {
-                  const cat = cableCatMap.get(c.categoryId);
-                  const isSelected = c.id === selectedCableId;
+                filteredHomePasses.map((hp) => {
+                  const isSelected = hp.id === selectedHomePassId;
                   return (
                     <div
-                      key={c.id}
-                      onClick={() => handleSelectCable(c.id)}
+                      key={hp.id}
+                      onClick={() => handleSelectHomePass(hp.id)}
                       style={{
                         padding: '10px 12px',
                         borderRadius: 10,
                         border: isSelected
-                          ? '1.5px solid #2563eb'
+                          ? '1.5px solid #059669'
                           : '1px solid #e2e8f0',
-                        background: isSelected ? '#eff6ff' : '#ffffff',
+                        background: isSelected ? '#ecfdf5' : '#ffffff',
                         cursor: 'pointer',
                         transition: 'border-color 0.15s',
                       }}
@@ -2121,20 +2153,22 @@ function AuthenticatedApp({
                         <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
                           <span
                             style={{
-                              fontSize: 10.5,
-                              fontWeight: 800,
-                              padding: '2px 6px',
+                              width: 22,
+                              height: 22,
                               borderRadius: 6,
-                              background: c.color,
+                              background: hp.color,
                               color: '#ffffff',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
                               flexShrink: 0,
                             }}
                           >
-                            {cat?.name ?? c.categoryId.toUpperCase()}
+                            <Home size={12} />
                           </span>
                           <span
                             style={{
-                              fontWeight: 600,
+                              fontWeight: 700,
                               fontSize: 13.5,
                               color: '#0f172a',
                               overflow: 'hidden',
@@ -2142,7 +2176,7 @@ function AuthenticatedApp({
                               whiteSpace: 'nowrap',
                             }}
                           >
-                            {c.title}
+                            {hp.title}
                           </span>
                         </div>
                         <span
@@ -2151,81 +2185,61 @@ function AuthenticatedApp({
                             fontWeight: 600,
                             padding: '2px 7px',
                             borderRadius: 9999,
-                            background: `${STATUS_COLORS[c.status]}1a`,
-                            color: STATUS_COLORS[c.status],
+                            background: `${STATUS_COLORS[hp.status]}1a`,
+                            color: STATUS_COLORS[hp.status],
                             flexShrink: 0,
                           }}
                         >
-                          {STATUS_LABELS[c.status]}
+                          {STATUS_LABELS[hp.status]}
                         </span>
                       </div>
-
-                      {(c.length || c.startPoint || c.endPoint) && (
-                        <div
-                          style={{
-                            fontSize: 12,
-                            color: '#334155',
-                            marginTop: 5,
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 8,
-                            flexWrap: 'wrap',
-                            fontWeight: 500,
-                          }}
-                        >
-                          {c.length && (
-                            <span
-                              style={{
-                                background: '#f1f5f9',
-                                padding: '1px 6px',
-                                borderRadius: 5,
-                                fontWeight: 700,
-                                color: '#0f172a',
-                              }}
-                            >
-                              {c.length} m
-                            </span>
-                          )}
-                          {(c.startPoint || c.endPoint) && (
-                            <span>
-                              {c.startPoint || '—'} &rarr; {c.endPoint || '—'}
-                            </span>
-                          )}
-                        </div>
-                      )}
 
                       <div
                         style={{
                           fontSize: 11.5,
                           color: '#64748b',
-                          marginTop: 4,
+                          marginTop: 5,
                           display: 'flex',
                           alignItems: 'center',
-                          gap: 8,
+                          gap: 6,
                           flexWrap: 'wrap',
                         }}
                       >
-                        <span
-                          style={{
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                            maxWidth: 210,
-                          }}
-                        >
-                          {c.location || `${c.lat.toFixed(5)}, ${c.lng.toFixed(5)}`}
-                        </span>
-                        {c.photos.length > 0 && (
+                        <span>{HOMEPASS_TYPE_LABELS[hp.buildingType]}</span>
+                        {hp.street && (
+                          <>
+                            <span>•</span>
+                            <span
+                              style={{
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                                maxWidth: 165,
+                              }}
+                            >
+                              {hp.street}
+                            </span>
+                          </>
+                        )}
+                        {hp.clusterName && (
+                          <>
+                            <span>•</span>
+                            <span style={{ color: '#7c3aed', fontWeight: 600 }}>
+                              {hp.clusterName}
+                            </span>
+                          </>
+                        )}
+                        {hp.photos.length > 0 && (
                           <>
                             <span>•</span>
                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                              <Camera size={11} /> {c.photos.length}
+                              <Camera size={11} /> {hp.photos.length}
                             </span>
                           </>
                         )}
                       </div>
 
-                      {c.tags.length > 0 && (
+                      {hp.tags.length > 0 && (
                         <div
                           style={{
                             display: 'flex',
@@ -2234,7 +2248,7 @@ function AuthenticatedApp({
                             marginTop: 6,
                           }}
                         >
-                          {c.tags.map((t) => (
+                          {hp.tags.map((t) => (
                             <span
                               key={t}
                               style={{
@@ -2432,8 +2446,8 @@ function AuthenticatedApp({
                 <Download size={14} /> Ekspor (
                 {activeTab === 'clusters'
                   ? filteredClusters.length
-                  : activeTab === 'cables'
-                    ? filteredCables.length
+                  : activeTab === 'homepasses'
+                    ? filteredHomePasses.length
                     : filteredMarkers.length}
                 )
               </button>
@@ -2515,7 +2529,7 @@ function AuthenticatedApp({
                 style={toolbarBtnStyle(false)}
               >
                 <Menu size={16} /> Daftar (
-                {markers.length + cables.length + clusters.length})
+                {markers.length + homepasses.length + clusters.length})
               </button>
             )}
 
@@ -2545,21 +2559,23 @@ function AuthenticatedApp({
                 title={
                   activeTab === 'clusters'
                     ? 'Gambar Poligon Cluster (Klik Peta)'
-                    : activeTab === 'cables'
-                      ? 'Tambah Kabel (Klik Peta)'
+                    : activeTab === 'homepasses'
+                      ? 'Tag HomePass (Klik Rumah di Peta)'
                       : 'Tambah Titik (Klik Peta)'
                 }
               >
                 {activeTab === 'clusters' ? (
                   <Pentagon size={15} />
+                ) : activeTab === 'homepasses' ? (
+                  <Home size={15} />
                 ) : (
                   <Plus size={16} />
                 )}{' '}
                 <span className="toolbar-btn-label-hide-mobile">
                   {activeTab === 'clusters'
                     ? 'Gambar Cluster'
-                    : activeTab === 'cables'
-                      ? 'Tambah Kabel (Klik Peta)'
+                    : activeTab === 'homepasses'
+                      ? 'Tag HomePass'
                       : 'Tambah Titik (Klik Peta)'}
                 </span>
               </button>
@@ -2583,8 +2599,8 @@ function AuthenticatedApp({
                 title={
                   activeTab === 'clusters'
                     ? 'Tambahkan posisi GPS saat ini sebagai titik sudut poligon cluster'
-                    : activeTab === 'cables'
-                      ? 'Buat tag kabel langsung di koordinat GPS saat ini'
+                    : activeTab === 'homepasses'
+                      ? 'Tag HomePass di koordinat GPS saat ini (otomatis grab nomor rumah)'
                       : 'Buat titik survey langsung di koordinat GPS saat ini'
                 }
               >
@@ -2592,8 +2608,8 @@ function AuthenticatedApp({
                 <span className="toolbar-btn-label-hide-mobile">
                   {activeTab === 'clusters'
                     ? 'Titik Cluster di GPS'
-                    : activeTab === 'cables'
-                      ? 'Tag Kabel di GPS'
+                    : activeTab === 'homepasses'
+                      ? 'Tag HP di GPS'
                       : 'Tag di GPS'}
                 </span>
               </button>
@@ -2733,10 +2749,10 @@ function AuthenticatedApp({
                   </button>
                 )}
               </>
-            ) : activeTab === 'cables' ? (
+            ) : activeTab === 'homepasses' ? (
               <>
-                <Cable size={14} color="#60a5fa" />
-                Klik di mana saja pada peta untuk menempatkan tag kabel baru
+                <Home size={14} color="#34d399" />
+                Klik rumah di peta untuk tag HomePass (nomor rumah otomatis diambil)
               </>
             ) : (
               <>
@@ -2767,11 +2783,11 @@ function AuthenticatedApp({
 
         <SurveyMap
           markers={filteredMarkers}
-          cables={filteredCables}
+          homepasses={filteredHomePasses}
           clusters={filteredClusters}
           drawingClusterPoints={drawingClusterPoints}
           selectedMarkerId={selectedMarkerId}
-          selectedCableId={selectedCableId}
+          selectedHomePassId={selectedHomePassId}
           selectedClusterId={selectedClusterId}
           userLocation={userLocation}
           initialCenter={initialCenter}
@@ -2783,8 +2799,8 @@ function AuthenticatedApp({
           onMapClick={handleMapClick}
           onSelectMarker={handleSelectMarker}
           onMarkerDragEnd={handleMarkerDragEnd}
-          onSelectCable={handleSelectCable}
-          onCableDragEnd={handleCableDragEnd}
+          onSelectHomePass={handleSelectHomePass}
+          onHomePassDragEnd={handleHomePassDragEnd}
           onSelectCluster={handleSelectCluster}
           onClusterVertexDragEnd={handleClusterVertexDragEnd}
         />
@@ -2929,20 +2945,20 @@ function AuthenticatedApp({
         />
       )}
 
-      {/* Right Drawer for Create / Edit Cable */}
-      {activeCable && (
-        <CableDrawer
-          key={activeCable.id}
-          cable={activeCable}
-          isNew={Boolean(draftCable)}
+      {/* Right Drawer for Create / Edit HomePass */}
+      {activeHomePass && (
+        <HomePassDrawer
+          key={activeHomePass.id}
+          homepass={activeHomePass}
+          isNew={Boolean(draftHomePass)}
           allKnownTags={allKnownTags}
-          poleTitles={poleTitles}
+          clusterNames={clusterNames}
           permissions={permissions}
-          onSave={handleSaveCable}
-          onDelete={handleDeleteCable}
+          onSave={handleSaveHomePass}
+          onDelete={handleDeleteHomePass}
           onClose={() => {
-            setDraftCable(null);
-            setSelectedCableId(null);
+            setDraftHomePass(null);
+            setSelectedHomePassId(null);
           }}
         />
       )}
@@ -2955,7 +2971,7 @@ function AuthenticatedApp({
           isNew={Boolean(draftCluster)}
           allKnownTags={allKnownTags}
           markers={markers}
-          cables={cables}
+          homepasses={homepasses}
           permissions={permissions}
           onSave={handleSaveCluster}
           onDelete={handleDeleteCluster}
@@ -2980,7 +2996,7 @@ function AuthenticatedApp({
       {showSyncModal && (
         <SyncModal
           markers={markers}
-          cables={cables}
+          homepasses={homepasses}
           clusters={clusters}
           categories={categories}
           onMergeRemoteData={handleMergeRemoteData}

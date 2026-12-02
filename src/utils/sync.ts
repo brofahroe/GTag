@@ -1,6 +1,6 @@
 import type {
-  CableTag,
   ClusterBoundary,
+  HomePassTag,
   SurveyCategory,
   SurveyMarker,
   SyncPayload,
@@ -27,37 +27,33 @@ create table if not exists public.gtag_markers (
   updated_at timestamptz default now()
 );
 
-create table if not exists public.gtag_cables (
+create table if not exists public.gtag_clusters (
   id text primary key,
-  title text not null,
-  category_id text not null,
+  name text not null,
+  code text default '',
   color text not null,
-  length text default '',
-  start_point text default '',
-  end_point text default '',
-  location text default '',
-  lat double precision not null,
-  lng double precision not null,
+  fill_opacity double precision default 0.22,
+  points jsonb default '[]'::jsonb,
+  homepass text default '',
   status text default 'pending',
   surveyor text default '',
   tags jsonb default '[]'::jsonb,
   description text default '',
-  photos jsonb default '[]'::jsonb,
   created_at timestamptz default now(),
   updated_at timestamptz default now()
 );
 
 -- Contoh policy akses cepat (sesuaikan untuk produksi dengan Supabase Auth)
 alter table public.gtag_markers enable row level security;
-alter table public.gtag_cables enable row level security;
+alter table public.gtag_clusters enable row level security;
 
 drop policy if exists "Allow anon access gtag_markers" on public.gtag_markers;
 create policy "Allow anon access gtag_markers"
   on public.gtag_markers for all using (true) with check (true);
 
-drop policy if exists "Allow anon access gtag_cables" on public.gtag_cables;
-create policy "Allow anon access gtag_cables"
-  on public.gtag_cables for all using (true) with check (true);`;
+drop policy if exists "Allow anon access gtag_clusters" on public.gtag_clusters;
+create policy "Allow anon access gtag_clusters"
+  on public.gtag_clusters for all using (true) with check (true);`;
 
 export const GOOGLE_APPS_SCRIPT_SNIPPET = `// Deploy sebagai Web App (Execute as: Me, Who has access: Anyone)
 const FILE_NAME = 'gtag-backup.json';
@@ -65,7 +61,7 @@ const FILE_NAME = 'gtag-backup.json';
 function doGet() {
   const files = DriveApp.getFilesByName(FILE_NAME);
   if (!files.hasNext()) {
-    return ContentService.createTextOutput(JSON.stringify({ markers: [], cables: [] }))
+    return ContentService.createTextOutput(JSON.stringify({ markers: [], clusters: [] }))
       .setMimeType(ContentService.MimeType.JSON);
   }
   const content = files.next().getBlob().getDataAsString();
@@ -150,22 +146,18 @@ interface SupabaseMarkerRow {
   updated_at: string;
 }
 
-interface SupabaseCableRow {
+interface SupabaseClusterRow {
   id: string;
-  title: string;
-  category_id: string;
+  name: string;
+  code: string;
   color: string;
-  length: string;
-  start_point: string;
-  end_point: string;
-  location: string;
-  lat: number;
-  lng: number;
-  status: CableTag['status'];
+  fill_opacity: number;
+  points: ClusterBoundary['points'];
+  homepass: string;
+  status: ClusterBoundary['status'];
   surveyor: string;
   tags: string[];
   description: string;
-  photos: CableTag['photos'];
   created_at: string;
   updated_at: string;
 }
@@ -181,7 +173,7 @@ function getSupabaseHeaders(anonKey: string): Record<string, string> {
 export async function pushToSupabase(
   settings: SyncSettings,
   payload: SyncPayload,
-): Promise<{ markers: number; cables: number }> {
+): Promise<{ markers: number; clusters: number }> {
   const baseUrl = trimTrailingSlash(settings.supabaseUrl);
   const key = settings.supabaseAnonKey.trim();
   if (!baseUrl || !key) {
@@ -222,44 +214,41 @@ export async function pushToSupabase(
     }
   }
 
-  if (payload.cables.length > 0) {
-    const cableRows: SupabaseCableRow[] = payload.cables.map((c) => ({
+  const clusters = payload.clusters ?? [];
+  if (clusters.length > 0) {
+    const clusterRows: SupabaseClusterRow[] = clusters.map((c) => ({
       id: c.id,
-      title: c.title,
-      category_id: c.categoryId,
+      name: c.name,
+      code: c.code,
       color: c.color,
-      length: c.length,
-      start_point: c.startPoint,
-      end_point: c.endPoint,
-      location: c.location,
-      lat: c.lat,
-      lng: c.lng,
+      fill_opacity: c.fillOpacity,
+      points: c.points,
+      homepass: c.homepass,
       status: c.status,
       surveyor: c.surveyor,
       tags: c.tags,
       description: c.description,
-      photos: c.photos,
       created_at: c.createdAt,
       updated_at: c.updatedAt,
     }));
 
-    const res = await fetch(`${baseUrl}/rest/v1/gtag_cables`, {
+    const res = await fetch(`${baseUrl}/rest/v1/gtag_clusters`, {
       method: 'POST',
       headers,
-      body: JSON.stringify(cableRows),
+      body: JSON.stringify(clusterRows),
     });
     if (!res.ok) {
       const msg = await res.text();
-      throw new Error(`Gagal simpan Kabel ke Supabase (${res.status}): ${msg}`);
+      throw new Error(`Gagal simpan Cluster ke Supabase (${res.status}): ${msg}`);
     }
   }
 
-  return { markers: payload.markers.length, cables: payload.cables.length };
+  return { markers: payload.markers.length, clusters: clusters.length };
 }
 
 export async function pullFromSupabase(
   settings: SyncSettings,
-): Promise<{ markers: SurveyMarker[]; cables: CableTag[] }> {
+): Promise<{ markers: SurveyMarker[]; clusters: ClusterBoundary[] }> {
   const baseUrl = trimTrailingSlash(settings.supabaseUrl);
   const key = settings.supabaseAnonKey.trim();
   if (!baseUrl || !key) {
@@ -267,11 +256,11 @@ export async function pullFromSupabase(
   }
 
   const headers = getSupabaseHeaders(key);
-  const [mRes, cRes] = await Promise.all([
+  const [mRes, clRes] = await Promise.all([
     fetch(`${baseUrl}/rest/v1/gtag_markers?select=*&order=updated_at.desc`, {
       headers,
     }),
-    fetch(`${baseUrl}/rest/v1/gtag_cables?select=*&order=updated_at.desc`, {
+    fetch(`${baseUrl}/rest/v1/gtag_clusters?select=*&order=updated_at.desc`, {
       headers,
     }),
   ]);
@@ -279,12 +268,12 @@ export async function pullFromSupabase(
   if (!mRes.ok) {
     throw new Error(`Gagal muat gtag_markers (${mRes.status}): ${await mRes.text()}`);
   }
-  if (!cRes.ok) {
-    throw new Error(`Gagal muat gtag_cables (${cRes.status}): ${await cRes.text()}`);
+  if (!clRes.ok) {
+    throw new Error(`Gagal muat gtag_clusters (${clRes.status}): ${await clRes.text()}`);
   }
 
   const mRows = (await mRes.json()) as SupabaseMarkerRow[];
-  const cRows = (await cRes.json()) as SupabaseCableRow[];
+  const clRows = (await clRes.json()) as SupabaseClusterRow[];
 
   const markers: SurveyMarker[] = mRows.map((r) => ({
     id: r.id,
@@ -303,27 +292,23 @@ export async function pullFromSupabase(
     updatedAt: r.updated_at,
   }));
 
-  const cables: CableTag[] = cRows.map((r) => ({
+  const clusters: ClusterBoundary[] = clRows.map((r) => ({
     id: r.id,
-    title: r.title,
-    categoryId: r.category_id,
-    color: r.color || '#2563eb',
-    length: r.length ?? '',
-    startPoint: r.start_point ?? '',
-    endPoint: r.end_point ?? '',
-    location: r.location ?? '',
-    lat: Number(r.lat),
-    lng: Number(r.lng),
+    name: r.name,
+    code: r.code ?? '',
+    color: r.color || '#7c3aed',
+    fillOpacity: Number(r.fill_opacity) || 0.22,
+    points: Array.isArray(r.points) ? r.points : [],
+    homepass: r.homepass ?? '',
     status: r.status || 'pending',
     surveyor: r.surveyor ?? '',
     tags: Array.isArray(r.tags) ? r.tags : [],
     description: r.description ?? '',
-    photos: Array.isArray(r.photos) ? r.photos : [],
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   }));
 
-  return { markers, cables };
+  return { markers, clusters };
 }
 
 // ============================================================================
@@ -641,15 +626,15 @@ export async function pullFromGoogleDrive(
 
 export function buildSyncPayload(
   markers: SurveyMarker[],
-  cables: CableTag[],
   categories: SurveyCategory[],
+  homepasses: HomePassTag[] = [],
   clusters: ClusterBoundary[] = [],
 ): SyncPayload {
   return {
-    version: 3,
+    version: 4,
     exportedAt: new Date().toISOString(),
     markers,
-    cables,
+    homepasses,
     clusters,
     categories,
   };

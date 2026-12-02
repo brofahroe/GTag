@@ -11,8 +11,8 @@ import {
   X,
 } from 'lucide-react';
 import type {
-  CableTag,
   ClusterBoundary,
+  HomePassTag,
   SurveyCategory,
   SurveyMarker,
   SyncProviderTab,
@@ -42,12 +42,12 @@ import {
 
 interface SyncModalProps {
   markers: SurveyMarker[];
-  cables: CableTag[];
+  homepasses: HomePassTag[];
   clusters: ClusterBoundary[];
   categories: SurveyCategory[];
   onMergeRemoteData: (data: {
     markers?: SurveyMarker[];
-    cables?: CableTag[];
+    homepasses?: HomePassTag[];
     clusters?: ClusterBoundary[];
   }) => Promise<void>;
   onAutoSyncChange?: (enabled: boolean) => void;
@@ -56,7 +56,7 @@ interface SyncModalProps {
 
 export function SyncModal({
   markers,
-  cables,
+  homepasses,
   clusters,
   categories,
   onMergeRemoteData,
@@ -97,39 +97,39 @@ export function SyncModal({
     setBusy('push');
     setStatusMsg(null);
     saveSyncSettings(settings);
-    const payload = buildSyncPayload(markers, cables, categories, clusters);
+    const payload = buildSyncPayload(markers, categories, homepasses, clusters);
     try {
       if (tab === 'database') {
         if (settings.databaseMode === 'firebase') {
-          const count = await pushAllToFirebase(markers, cables, clusters);
+          const count = await pushAllToFirebase(markers, homepasses, clusters);
           setStatusMsg({
             type: 'success',
-            text: `Berhasil simpan ${count.markers} titik, ${count.cables} kabel & ${count.clusters} cluster ke Firebase Firestore (${FIREBASE_CONFIG.projectId}).`,
+            text: `Berhasil simpan ${count.markers} titik, ${count.homepasses} HomePass & ${count.clusters} cluster ke Firebase Firestore (${FIREBASE_CONFIG.projectId}).`,
           });
         } else if (settings.databaseMode === 'supabase') {
           const count = await pushToSupabase(settings, payload);
           setStatusMsg({
             type: 'success',
-            text: `Berhasil simpan ${count.markers} titik & ${count.cables} kabel ke Supabase.`,
+            text: `Berhasil simpan ${count.markers} titik & ${count.clusters} cluster ke Supabase.`,
           });
         } else {
           await pushToRestApi(settings, payload);
           setStatusMsg({
             type: 'success',
-            text: `Berhasil kirim ${markers.length} titik & ${cables.length} kabel ke REST API.`,
+            text: `Berhasil kirim ${markers.length} titik, ${homepasses.length} HomePass & ${clusters.length} cluster ke REST API.`,
           });
         }
       } else if (tab === 'nextcloud') {
         await pushToNextcloud(settings, payload);
         setStatusMsg({
           type: 'success',
-          text: `Berhasil upload backup (${markers.length} titik, ${cables.length} kabel) ke Nextcloud.`,
+          text: `Berhasil upload backup (${markers.length} titik, ${homepasses.length} HomePass, ${clusters.length} cluster) ke Nextcloud.`,
         });
       } else {
         await pushToGoogleDrive(settings, payload);
         setStatusMsg({
           type: 'success',
-          text: `Berhasil simpan backup (${markers.length} titik, ${cables.length} kabel) ke Google Drive.`,
+          text: `Berhasil simpan backup (${markers.length} titik, ${homepasses.length} HomePass, ${clusters.length} cluster) ke Google Drive.`,
         });
       }
     } catch (err) {
@@ -149,7 +149,7 @@ export function SyncModal({
     try {
       let result: {
         markers?: SurveyMarker[];
-        cables?: CableTag[];
+        homepasses?: HomePassTag[];
         clusters?: ClusterBoundary[];
       };
       if (tab === 'database') {
@@ -166,12 +166,14 @@ export function SyncModal({
       }
 
       const mCount = Array.isArray(result.markers) ? result.markers.length : 0;
-      const cCount = Array.isArray(result.cables) ? result.cables.length : 0;
+      const hpCount = Array.isArray(result.homepasses)
+        ? result.homepasses.length
+        : 0;
       const clCount = Array.isArray(result.clusters) ? result.clusters.length : 0;
       await onMergeRemoteData(result);
       setStatusMsg({
         type: 'success',
-        text: `Berhasil sinkronisasi ${mCount} titik, ${cCount} kabel & ${clCount} cluster ke penyimpanan lokal.`,
+        text: `Berhasil sinkronisasi ${mCount} titik, ${hpCount} HomePass & ${clCount} cluster ke penyimpanan lokal.`,
       });
     } catch (err) {
       setStatusMsg({
@@ -228,7 +230,7 @@ export function SyncModal({
                 Penyimpanan &amp; Sinkronisasi
               </div>
               <div style={{ fontSize: 11, color: '#94a3b8' }}>
-                Lokal: {markers.length} Titik • {cables.length} Kabel •{' '}
+                Lokal: {markers.length} Titik • {homepasses.length} HomePass •{' '}
                 {clusters.length} Cluster
               </div>
             </div>
@@ -343,9 +345,9 @@ export function SyncModal({
                       Firebase Terhubung: <code>{FIREBASE_CONFIG.projectId}</code>
                     </div>
                     <div style={{ fontSize: 11.5, color: '#1d4ed8' }}>
-                      Koleksi Firestore: <code>markers</code> &amp; <code>cables</code>{' '}
-                      (foto aktual disimpan otomatis di sub-koleksi <code>photos</code>{' '}
-                      agar tetap aman di paket Spark Gratis).
+                      Koleksi Firestore: <code>markers</code>, <code>homepasses</code>{' '}
+                      &amp; <code>clusters</code> (foto dokumentasi disimpan otomatis di
+                      sub-koleksi <code>photos</code> agar tetap aman di paket Spark Gratis).
                     </div>
                   </div>
 
@@ -445,7 +447,7 @@ export function SyncModal({
                         marginBottom: 4,
                       }}
                     >
-                      <strong>Setup Tabel Supabase (`gtag_markers` &amp; `gtag_cables`)</strong>
+                      <strong>Setup Tabel Supabase (`gtag_markers` &amp; `gtag_clusters`)</strong>
                       <button
                         type="button"
                         onClick={() => handleCopy('sql', SUPABASE_SCHEMA_SQL)}
@@ -464,8 +466,7 @@ export function SyncModal({
                     </div>
                     <div style={{ fontSize: 11.5, color: '#475569' }}>
                       Tempel SQL di <em>Supabase Dashboard → SQL Editor</em> untuk
-                      membuat tabel Titik &amp; Kabel beserta kolom Panjang, Start,
-                      End, Lokasi, dan Foto Aktual.
+                      membuat tabel Titik &amp; Boundary Cluster.
                     </div>
                   </div>
                 </>
@@ -493,7 +494,7 @@ export function SyncModal({
                   </div>
                   <div style={infoBoxStyle}>
                     <strong>Format Payload JSON:</strong> <code>POST</code> mengirim{' '}
-                    <code>{`{ markers, cables, categories, exportedAt }`}</code>, dan{' '}
+                    <code>{`{ markers, clusters, categories, exportedAt }`}</code>, dan{' '}
                     <code>GET</code> mengembalikan struktur JSON yang sama.
                   </div>
                 </>

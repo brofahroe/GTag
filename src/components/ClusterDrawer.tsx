@@ -3,8 +3,8 @@ import { Pentagon, Plus, Save, Tag, Trash2, X } from 'lucide-react';
 import type { RolePermissions } from '../types/auth';
 import {
   STATUS_LABELS,
-  type CableTag,
   type ClusterBoundary,
+  type HomePassTag,
   type SurveyMarker,
   type SurveyStatus,
 } from '../types/survey';
@@ -21,7 +21,7 @@ interface ClusterDrawerProps {
   isNew: boolean;
   allKnownTags: string[];
   markers: SurveyMarker[];
-  cables: CableTag[];
+  homepasses: HomePassTag[];
   permissions: RolePermissions;
   onSave: (cluster: ClusterBoundary) => void;
   onDelete: (id: string) => void;
@@ -45,7 +45,7 @@ export function ClusterDrawer({
   isNew,
   allKnownTags,
   markers,
-  cables,
+  homepasses,
   permissions,
   onSave,
   onDelete,
@@ -64,18 +64,18 @@ export function ClusterDrawer({
 
   const stats = useMemo(() => {
     if (!cluster) {
-      return { area: 0, perimeter: 0, insideMarkers: 0, insideCables: 0 };
+      return { area: 0, perimeter: 0, insideMarkers: 0, insideHomePasses: 0 };
     }
     const area = computePolygonAreaSqMeters(cluster.points);
     const perimeter = computePolygonPerimeterMeters(cluster.points);
     const insideMarkers = markers.filter((m) =>
       isPointInPolygon({ lat: m.lat, lng: m.lng }, cluster.points),
     ).length;
-    const insideCables = cables.filter((c) =>
-      isPointInPolygon({ lat: c.lat, lng: c.lng }, cluster.points),
+    const insideHomePasses = homepasses.filter((hp) =>
+      isPointInPolygon({ lat: hp.lat, lng: hp.lng }, cluster.points),
     ).length;
-    return { area, perimeter, insideMarkers, insideCables };
-  }, [cluster, markers, cables]);
+    return { area, perimeter, insideMarkers, insideHomePasses };
+  }, [cluster, markers, homepasses]);
 
   if (!cluster) return null;
 
@@ -213,9 +213,8 @@ export function ClusterDrawer({
             </div>
           </div>
           <div style={{ gridColumn: '1 / -1', fontSize: 11.5, color: '#475569' }}>
-            Di dalam boundary:{' '}
-            <strong>{stats.insideMarkers} Titik</strong> •{' '}
-            <strong>{stats.insideCables} Kabel</strong>
+            Di dalam boundary: <strong>{stats.insideMarkers} Titik</strong> •{' '}
+            <strong>{stats.insideHomePasses} HomePass</strong>
           </div>
         </div>
 

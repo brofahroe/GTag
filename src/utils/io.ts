@@ -1,10 +1,11 @@
 import {
-  DEFAULT_CABLE_CATEGORIES,
   DEFAULT_CATEGORIES,
-  type CableTag,
+  HOMEPASS_TYPE_COLORS,
   type ClusterBoundary,
   type CustomField,
   type GeoPoint,
+  type HomePassTag,
+  type HomePassType,
   type SurveyCategory,
   type SurveyMarker,
   type SurveyStatus,
@@ -508,319 +509,6 @@ export function importFromCSV(
   return result;
 }
 
-export function exportCablesToGeoJSON(
-  cables: CableTag[],
-  categories: SurveyCategory[] = DEFAULT_CABLE_CATEGORIES,
-): string {
-  const catMap = new Map(categories.map((c) => [c.id, c.name]));
-  const fc = {
-    type: 'FeatureCollection',
-    features: cables.map((c) => ({
-      type: 'Feature',
-      id: c.id,
-      geometry: {
-        type: 'Point',
-        coordinates: [c.lng, c.lat],
-      },
-      properties: {
-        featureType: 'cable',
-        title: c.title,
-        category: catMap.get(c.categoryId) ?? c.categoryId,
-        categoryId: c.categoryId,
-        color: c.color,
-        length: c.length,
-        startPoint: c.startPoint,
-        endPoint: c.endPoint,
-        location: c.location,
-        status: c.status,
-        surveyor: c.surveyor,
-        tags: c.tags,
-        description: c.description,
-        photoCount: c.photos.length,
-        createdAt: c.createdAt,
-        updatedAt: c.updatedAt,
-      },
-    })),
-  };
-  return JSON.stringify(fc, null, 2);
-}
-
-export function exportCablesToKML(
-  cables: CableTag[],
-  categories: SurveyCategory[] = DEFAULT_CABLE_CATEGORIES,
-): string {
-  const catMap = new Map(categories.map((c) => [c.id, c.name]));
-  const placemarks = cables
-    .map((c) => {
-      const catName = catMap.get(c.categoryId) ?? c.categoryId;
-      const extendedData = [
-        `<Data name="category"><value>${escapeXml(catName)}</value></Data>`,
-        `<Data name="panjang"><value>${escapeXml(c.length)}</value></Data>`,
-        `<Data name="start"><value>${escapeXml(c.startPoint)}</value></Data>`,
-        `<Data name="end"><value>${escapeXml(c.endPoint)}</value></Data>`,
-        `<Data name="lokasi"><value>${escapeXml(c.location)}</value></Data>`,
-        `<Data name="status"><value>${escapeXml(c.status)}</value></Data>`,
-        `<Data name="tags"><value>${escapeXml(c.tags.join(', '))}</value></Data>`,
-        `<Data name="surveyor"><value>${escapeXml(c.surveyor)}</value></Data>`,
-        `<Data name="color"><value>${escapeXml(c.color)}</value></Data>`,
-      ].join('\n        ');
-
-      return `    <Placemark>
-      <name>${escapeXml(c.title)}</name>
-      <description>${escapeXml(c.description)}</description>
-      <ExtendedData>
-        ${extendedData}
-      </ExtendedData>
-      <Point>
-        <coordinates>${c.lng},${c.lat},0</coordinates>
-      </Point>
-    </Placemark>`;
-    })
-    .join('\n');
-
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<kml xmlns="http://www.opengis.net/kml/2.2">
-  <Document>
-    <name>GTag Kabel Export</name>
-${placemarks}
-  </Document>
-</kml>`;
-}
-
-export function exportCablesToCSV(
-  cables: CableTag[],
-  categories: SurveyCategory[] = DEFAULT_CABLE_CATEGORIES,
-): string {
-  const catMap = new Map(categories.map((c) => [c.id, c.name]));
-  const headers = [
-    'id',
-    'title',
-    'category',
-    'panjang',
-    'start',
-    'end',
-    'lokasi',
-    'lat',
-    'lng',
-    'status',
-    'tags',
-    'surveyor',
-    'description',
-    'color',
-    'photo_count',
-    'created_at',
-    'updated_at',
-  ];
-
-  const rows = cables.map((c) =>
-    [
-      c.id,
-      c.title,
-      catMap.get(c.categoryId) ?? c.categoryId,
-      c.length,
-      c.startPoint,
-      c.endPoint,
-      c.location,
-      String(c.lat),
-      String(c.lng),
-      c.status,
-      c.tags.join('; '),
-      c.surveyor,
-      c.description,
-      c.color,
-      String(c.photos.length),
-      c.createdAt,
-      c.updatedAt,
-    ]
-      .map(escapeCsvCell)
-      .join(','),
-  );
-
-  return [headers.map(escapeCsvCell).join(','), ...rows].join('\r\n');
-}
-
-export function importCablesFromGeoJSON(
-  text: string,
-  categories: SurveyCategory[] = DEFAULT_CABLE_CATEGORIES,
-): CableTag[] {
-  const data = JSON.parse(text) as {
-    type?: string;
-    features?: Array<{
-      geometry?: { type?: string; coordinates?: unknown };
-      properties?: Record<string, unknown>;
-    }>;
-  };
-  const features =
-    data.type === 'FeatureCollection' && Array.isArray(data.features)
-      ? data.features
-      : data.type === 'Feature'
-        ? [data as unknown as NonNullable<typeof data.features>[number]]
-        : [];
-  const now = new Date().toISOString();
-  const result: CableTag[] = [];
-
-  for (const f of features) {
-    if (!f.geometry || f.geometry.type !== 'Point') continue;
-    const coords = f.geometry.coordinates;
-    if (!Array.isArray(coords) || coords.length < 2) continue;
-    const lng = Number(coords[0]);
-    const lat = Number(coords[1]);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
-
-    const props = f.properties ?? {};
-    const cat = matchCategory(
-      String(props.categoryId ?? props.category ?? ''),
-      categories,
-    );
-
-    result.push({
-      id: makeId(),
-      title: String(props.title ?? props.name ?? 'Kabel Import'),
-      categoryId: cat.id,
-      color: String(props.color ?? cat.color),
-      length: String(props.length ?? props.panjang ?? ''),
-      startPoint: String(props.startPoint ?? props.start ?? ''),
-      endPoint: String(props.endPoint ?? props.end ?? ''),
-      location: String(
-        props.location ?? props.lokasi ?? `${lat.toFixed(6)}, ${lng.toFixed(6)}`,
-      ),
-      lat,
-      lng,
-      status: normalizeStatus(props.status),
-      surveyor: String(props.surveyor ?? ''),
-      tags: parseTags(props.tags),
-      description: String(props.description ?? props.desc ?? ''),
-      photos: [],
-      createdAt: String(props.createdAt ?? now),
-      updatedAt: now,
-    });
-  }
-  return result;
-}
-
-export function importCablesFromKML(
-  text: string,
-  categories: SurveyCategory[] = DEFAULT_CABLE_CATEGORIES,
-): CableTag[] {
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(text, 'text/xml');
-  const placemarks = Array.from(doc.getElementsByTagName('Placemark'));
-  const now = new Date().toISOString();
-  const result: CableTag[] = [];
-
-  for (const pm of placemarks) {
-    const coordEl = pm.getElementsByTagName('coordinates')[0];
-    if (!coordEl?.textContent) continue;
-    const parts = coordEl.textContent.trim().split(/[\s,]+/);
-    if (parts.length < 2) continue;
-    const lng = Number(parts[0]);
-    const lat = Number(parts[1]);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
-
-    const title =
-      pm.getElementsByTagName('name')[0]?.textContent?.trim() || 'Kabel KML';
-    const description =
-      pm.getElementsByTagName('description')[0]?.textContent?.trim() || '';
-
-    const extMap = new Map<string, string>();
-    const dataEls = Array.from(pm.getElementsByTagName('Data'));
-    for (const d of dataEls) {
-      const name = d.getAttribute('name')?.trim().toLowerCase();
-      const val = d.getElementsByTagName('value')[0]?.textContent?.trim() ?? '';
-      if (name) extMap.set(name, val);
-    }
-
-    const cat = matchCategory(extMap.get('category') ?? '', categories);
-    result.push({
-      id: makeId(),
-      title,
-      categoryId: cat.id,
-      color: extMap.get('color') || cat.color,
-      length: extMap.get('panjang') ?? extMap.get('length') ?? '',
-      startPoint: extMap.get('start') ?? extMap.get('startpoint') ?? '',
-      endPoint: extMap.get('end') ?? extMap.get('endpoint') ?? '',
-      location:
-        extMap.get('lokasi') ??
-        extMap.get('location') ??
-        `${lat.toFixed(6)}, ${lng.toFixed(6)}`,
-      lat,
-      lng,
-      status: normalizeStatus(extMap.get('status')),
-      surveyor: extMap.get('surveyor') ?? '',
-      tags: parseTags(extMap.get('tags') ?? ''),
-      description,
-      photos: [],
-      createdAt: now,
-      updatedAt: now,
-    });
-  }
-  return result;
-}
-
-export function importCablesFromCSV(
-  text: string,
-  categories: SurveyCategory[] = DEFAULT_CABLE_CATEGORIES,
-): CableTag[] {
-  const rows = parseCsvRows(text);
-  if (rows.length < 2) return [];
-
-  const headers = rows[0].map((h) => h.trim().toLowerCase());
-  const latIdx = headers.findIndex((h) => ['lat', 'latitude', 'y'].includes(h));
-  const lngIdx = headers.findIndex((h) =>
-    ['lng', 'lon', 'long', 'longitude', 'x'].includes(h),
-  );
-  if (latIdx === -1 || lngIdx === -1) {
-    throw new Error('Kolom lat/latitude dan lng/longitude tidak ditemukan di CSV.');
-  }
-
-  const findIdx = (names: string[]) => headers.findIndex((h) => names.includes(h));
-  const titleIdx = findIdx(['title', 'name', 'nama', 'judul']);
-  const catIdx = findIdx(['category', 'kategori']);
-  const lenIdx = findIdx(['panjang', 'length', 'length_m']);
-  const startIdx = findIdx(['start', 'start_point', 'startpoint', 'awal']);
-  const endIdx = findIdx(['end', 'end_point', 'endpoint', 'akhir']);
-  const locIdx = findIdx(['lokasi', 'location', 'alamat']);
-  const statusIdx = findIdx(['status']);
-  const tagsIdx = findIdx(['tags', 'tag', 'label']);
-  const surveyorIdx = findIdx(['surveyor', 'petugas']);
-  const descIdx = findIdx(['description', 'desc', 'deskripsi', 'catatan']);
-  const colorIdx = findIdx(['color', 'warna']);
-
-  const now = new Date().toISOString();
-  const result: CableTag[] = [];
-
-  for (let i = 1; i < rows.length; i++) {
-    const r = rows[i];
-    const lat = Number(r[latIdx]);
-    const lng = Number(r[lngIdx]);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
-
-    const cat = matchCategory(catIdx !== -1 ? r[catIdx] ?? '' : '', categories);
-    result.push({
-      id: makeId(),
-      title: (titleIdx !== -1 ? r[titleIdx]?.trim() : '') || `Kabel#${i}`,
-      categoryId: cat.id,
-      color: (colorIdx !== -1 ? r[colorIdx]?.trim() : '') || cat.color,
-      length: lenIdx !== -1 ? r[lenIdx]?.trim() ?? '' : '',
-      startPoint: startIdx !== -1 ? r[startIdx]?.trim() ?? '' : '',
-      endPoint: endIdx !== -1 ? r[endIdx]?.trim() ?? '' : '',
-      location:
-        (locIdx !== -1 ? r[locIdx]?.trim() : '') ||
-        `${lat.toFixed(6)}, ${lng.toFixed(6)}`,
-      lat,
-      lng,
-      status: normalizeStatus(statusIdx !== -1 ? r[statusIdx] : ''),
-      surveyor: surveyorIdx !== -1 ? r[surveyorIdx]?.trim() ?? '' : '',
-      tags: parseTags(tagsIdx !== -1 ? r[tagsIdx] ?? '' : ''),
-      description: descIdx !== -1 ? r[descIdx]?.trim() ?? '' : '',
-      photos: [],
-      createdAt: now,
-      updatedAt: now,
-    });
-  }
-  return result;
-}
-
 function closeRing(points: GeoPoint[]): Array<[number, number]> {
   if (points.length === 0) return [];
   const ring: Array<[number, number]> = points.map((p) => [p.lng, p.lat]);
@@ -1109,6 +797,327 @@ export function importClustersFromKML(text: string): ClusterBoundary[] {
       surveyor: extMap.get('surveyor') ?? '',
       tags: parseTags(extMap.get('tags') ?? ''),
       description,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+  return result;
+}
+
+function normalizeHomePassType(raw: unknown): HomePassType {
+  const s = String(raw ?? '').toLowerCase().trim();
+  if (s === 'ruko' || s === 'toko') return 'ruko';
+  if (s === 'kantor' || s === 'office') return 'kantor';
+  if (s === 'apartemen' || s === 'apartment') return 'apartemen';
+  if (s === 'kos' || s === 'kontrakan') return 'kos';
+  if (s === 'lainnya' || s === 'other') return 'lainnya';
+  return 'rumah';
+}
+
+export function exportHomePassesToGeoJSON(homepasses: HomePassTag[]): string {
+  const fc = {
+    type: 'FeatureCollection',
+    features: homepasses.map((hp) => ({
+      type: 'Feature',
+      id: hp.id,
+      geometry: {
+        type: 'Point',
+        coordinates: [hp.lng, hp.lat],
+      },
+      properties: {
+        featureType: 'homepass',
+        title: hp.title,
+        houseNumber: hp.houseNumber,
+        street: hp.street,
+        fullAddress: hp.fullAddress,
+        buildingType: hp.buildingType,
+        clusterName: hp.clusterName,
+        fatCode: hp.fatCode,
+        color: hp.color,
+        status: hp.status,
+        surveyor: hp.surveyor,
+        tags: hp.tags,
+        description: hp.description,
+        photoCount: hp.photos.length,
+        createdAt: hp.createdAt,
+        updatedAt: hp.updatedAt,
+      },
+    })),
+  };
+  return JSON.stringify(fc, null, 2);
+}
+
+export function exportHomePassesToKML(homepasses: HomePassTag[]): string {
+  const placemarks = homepasses
+    .map((hp) => {
+      const extendedData = [
+        `<Data name="house_number"><value>${escapeXml(hp.houseNumber)}</value></Data>`,
+        `<Data name="street"><value>${escapeXml(hp.street)}</value></Data>`,
+        `<Data name="address"><value>${escapeXml(hp.fullAddress)}</value></Data>`,
+        `<Data name="building_type"><value>${escapeXml(hp.buildingType)}</value></Data>`,
+        `<Data name="cluster"><value>${escapeXml(hp.clusterName)}</value></Data>`,
+        `<Data name="fat_code"><value>${escapeXml(hp.fatCode)}</value></Data>`,
+        `<Data name="status"><value>${escapeXml(hp.status)}</value></Data>`,
+        `<Data name="surveyor"><value>${escapeXml(hp.surveyor)}</value></Data>`,
+        `<Data name="tags"><value>${escapeXml(hp.tags.join(', '))}</value></Data>`,
+        `<Data name="color"><value>${escapeXml(hp.color)}</value></Data>`,
+      ].join('\n        ');
+
+      return `    <Placemark>
+      <name>${escapeXml(hp.title)}</name>
+      <description>${escapeXml(hp.description || hp.fullAddress)}</description>
+      <ExtendedData>
+        ${extendedData}
+      </ExtendedData>
+      <Point>
+        <coordinates>${hp.lng},${hp.lat},0</coordinates>
+      </Point>
+    </Placemark>`;
+    })
+    .join('\n');
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document>
+    <name>GTag HomePass Export</name>
+${placemarks}
+  </Document>
+</kml>`;
+}
+
+export function exportHomePassesToCSV(homepasses: HomePassTag[]): string {
+  const headers = [
+    'id',
+    'title',
+    'house_number',
+    'street',
+    'full_address',
+    'building_type',
+    'cluster',
+    'fat_code',
+    'lat',
+    'lng',
+    'status',
+    'tags',
+    'surveyor',
+    'description',
+    'color',
+    'photo_count',
+    'created_at',
+    'updated_at',
+  ];
+
+  const rows = homepasses.map((hp) =>
+    [
+      hp.id,
+      hp.title,
+      hp.houseNumber,
+      hp.street,
+      hp.fullAddress,
+      hp.buildingType,
+      hp.clusterName,
+      hp.fatCode,
+      String(hp.lat),
+      String(hp.lng),
+      hp.status,
+      hp.tags.join('; '),
+      hp.surveyor,
+      hp.description,
+      hp.color,
+      String(hp.photos.length),
+      hp.createdAt,
+      hp.updatedAt,
+    ]
+      .map(escapeCsvCell)
+      .join(','),
+  );
+
+  return [headers.map(escapeCsvCell).join(','), ...rows].join('\r\n');
+}
+
+export function importHomePassesFromGeoJSON(text: string): HomePassTag[] {
+  const data = JSON.parse(text) as {
+    type?: string;
+    features?: Array<{
+      geometry?: { type?: string; coordinates?: unknown };
+      properties?: Record<string, unknown>;
+    }>;
+  };
+  const features =
+    data.type === 'FeatureCollection' && Array.isArray(data.features)
+      ? data.features
+      : data.type === 'Feature'
+        ? [data as unknown as NonNullable<typeof data.features>[number]]
+        : [];
+  const now = new Date().toISOString();
+  const result: HomePassTag[] = [];
+
+  for (const f of features) {
+    if (!f.geometry || f.geometry.type !== 'Point') continue;
+    const coords = f.geometry.coordinates;
+    if (!Array.isArray(coords) || coords.length < 2) continue;
+    const lng = Number(coords[0]);
+    const lat = Number(coords[1]);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+
+    const props = f.properties ?? {};
+    const buildingType = normalizeHomePassType(
+      props.buildingType ?? props.building_type,
+    );
+    const houseNumber = String(
+      props.houseNumber ?? props.house_number ?? props['addr:housenumber'] ?? '',
+    ).trim();
+    const title = String(
+      props.title ?? props.name ?? houseNumber ?? `HP#${result.length + 1}`,
+    ).trim();
+
+    result.push({
+      id: makeId(),
+      title: title || `HP#${result.length + 1}`,
+      houseNumber,
+      street: String(props.street ?? props['addr:street'] ?? ''),
+      fullAddress: String(props.fullAddress ?? props.full_address ?? props.address ?? ''),
+      buildingType,
+      color: String(props.color ?? HOMEPASS_TYPE_COLORS[buildingType]),
+      lat,
+      lng,
+      clusterName: String(props.clusterName ?? props.cluster ?? ''),
+      fatCode: String(props.fatCode ?? props.fat_code ?? props.odp ?? ''),
+      status: normalizeStatus(props.status),
+      surveyor: String(props.surveyor ?? ''),
+      tags: parseTags(props.tags),
+      description: String(props.description ?? props.desc ?? ''),
+      photos: [],
+      createdAt: String(props.createdAt ?? now),
+      updatedAt: now,
+    });
+  }
+  return result;
+}
+
+export function importHomePassesFromKML(text: string): HomePassTag[] {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(text, 'text/xml');
+  const placemarks = Array.from(doc.getElementsByTagName('Placemark'));
+  const now = new Date().toISOString();
+  const result: HomePassTag[] = [];
+
+  for (const pm of placemarks) {
+    const pointEl = pm.getElementsByTagName('Point')[0];
+    if (!pointEl) continue;
+    const coordEl = pointEl.getElementsByTagName('coordinates')[0];
+    if (!coordEl?.textContent) continue;
+    const parts = coordEl.textContent.trim().split(/[\s,]+/);
+    if (parts.length < 2) continue;
+    const lng = Number(parts[0]);
+    const lat = Number(parts[1]);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+
+    const extMap = new Map<string, string>();
+    const dataEls = Array.from(pm.getElementsByTagName('Data'));
+    for (const d of dataEls) {
+      const k = d.getAttribute('name')?.trim().toLowerCase();
+      const v = d.getElementsByTagName('value')[0]?.textContent?.trim() ?? '';
+      if (k) extMap.set(k, v);
+    }
+
+    const buildingType = normalizeHomePassType(extMap.get('building_type'));
+    const houseNumber = extMap.get('house_number') ?? '';
+    const title =
+      pm.getElementsByTagName('name')[0]?.textContent?.trim() ||
+      houseNumber ||
+      `HP#${result.length + 1}`;
+    const description =
+      pm.getElementsByTagName('description')[0]?.textContent?.trim() || '';
+
+    result.push({
+      id: makeId(),
+      title,
+      houseNumber,
+      street: extMap.get('street') ?? '',
+      fullAddress: extMap.get('address') ?? '',
+      buildingType,
+      color: extMap.get('color') || HOMEPASS_TYPE_COLORS[buildingType],
+      lat,
+      lng,
+      clusterName: extMap.get('cluster') ?? '',
+      fatCode: extMap.get('fat_code') ?? '',
+      status: normalizeStatus(extMap.get('status')),
+      surveyor: extMap.get('surveyor') ?? '',
+      tags: parseTags(extMap.get('tags') ?? ''),
+      description,
+      photos: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+  return result;
+}
+
+export function importHomePassesFromCSV(text: string): HomePassTag[] {
+  const rows = parseCsvRows(text);
+  if (rows.length < 2) return [];
+
+  const headers = rows[0].map((h) => h.trim().toLowerCase());
+  const latIdx = headers.findIndex((h) => ['lat', 'latitude', 'y'].includes(h));
+  const lngIdx = headers.findIndex((h) =>
+    ['lng', 'lon', 'long', 'longitude', 'x'].includes(h),
+  );
+  if (latIdx === -1 || lngIdx === -1) {
+    throw new Error('Kolom lat/latitude dan lng/longitude tidak ditemukan di CSV.');
+  }
+
+  const findIdx = (names: string[]) => headers.findIndex((h) => names.includes(h));
+  const titleIdx = findIdx(['title', 'name', 'nama', 'no_rumah', 'house_number']);
+  const numIdx = findIdx(['house_number', 'no_rumah', 'nomor_rumah']);
+  const streetIdx = findIdx(['street', 'jalan', 'blok']);
+  const addrIdx = findIdx(['full_address', 'address', 'alamat']);
+  const typeIdx = findIdx(['building_type', 'tipe', 'jenis']);
+  const clusterIdx = findIdx(['cluster', 'cluster_name']);
+  const fatIdx = findIdx(['fat_code', 'fat', 'odp']);
+  const statusIdx = findIdx(['status']);
+  const tagsIdx = findIdx(['tags', 'tag', 'label']);
+  const surveyorIdx = findIdx(['surveyor', 'petugas']);
+  const descIdx = findIdx(['description', 'desc', 'catatan']);
+  const colorIdx = findIdx(['color', 'warna']);
+
+  const now = new Date().toISOString();
+  const result: HomePassTag[] = [];
+
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    const lat = Number(r[latIdx]);
+    const lng = Number(r[lngIdx]);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+
+    const buildingType = normalizeHomePassType(
+      typeIdx !== -1 ? r[typeIdx] : '',
+    );
+    const houseNumber = numIdx !== -1 ? r[numIdx]?.trim() ?? '' : '';
+    const title =
+      (titleIdx !== -1 ? r[titleIdx]?.trim() : '') ||
+      houseNumber ||
+      `HP#${i}`;
+
+    result.push({
+      id: makeId(),
+      title,
+      houseNumber,
+      street: streetIdx !== -1 ? r[streetIdx]?.trim() ?? '' : '',
+      fullAddress: addrIdx !== -1 ? r[addrIdx]?.trim() ?? '' : '',
+      buildingType,
+      color:
+        (colorIdx !== -1 ? r[colorIdx]?.trim() : '') ||
+        HOMEPASS_TYPE_COLORS[buildingType],
+      lat,
+      lng,
+      clusterName: clusterIdx !== -1 ? r[clusterIdx]?.trim() ?? '' : '',
+      fatCode: fatIdx !== -1 ? r[fatIdx]?.trim() ?? '' : '',
+      status: normalizeStatus(statusIdx !== -1 ? r[statusIdx] : ''),
+      surveyor: surveyorIdx !== -1 ? r[surveyorIdx]?.trim() ?? '' : '',
+      tags: parseTags(tagsIdx !== -1 ? r[tagsIdx] ?? '' : ''),
+      description: descIdx !== -1 ? r[descIdx]?.trim() ?? '' : '',
+      photos: [],
       createdAt: now,
       updatedAt: now,
     });

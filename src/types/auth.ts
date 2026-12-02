@@ -26,11 +26,11 @@ export const ROLE_COLORS: Record<UserRole, string> = {
 };
 
 export const ROLE_DESCRIPTIONS: Record<UserRole, string> = {
-  surveyor: 'Tambah & edit titik/kabel lapangan, tagging GPS, dan foto aktual.',
+  surveyor: 'Tambah & edit titik/cluster lapangan, tagging GPS, dan foto dokumentasi.',
   permit:
-    'Tinjau semua titik/kabel, verifikasi status perizinan, tambah catatan/foto, dan ekspor data.',
+    'Tinjau semua titik/cluster, verifikasi status perizinan, tambah catatan/foto, dan ekspor data.',
   manager:
-    'Kelola semua data titik/kabel, kategori, impor/ekspor, sinkronisasi, dan atur role Surveyor/Permit.',
+    'Kelola semua data titik/cluster, kategori, impor/ekspor, sinkronisasi, dan atur role Surveyor/Permit.',
   admin:
     'Akses penuh: kelola semua role pengguna, reset data, kategori, dan pengaturan cloud.',
 };

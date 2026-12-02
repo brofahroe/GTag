@@ -1,11 +1,11 @@
 import { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import {
-  DEFAULT_CABLE_CATEGORIES,
+  HOMEPASS_TYPE_LABELS,
   type BaseMapType,
-  type CableTag,
   type ClusterBoundary,
   type GeoPoint,
+  type HomePassTag,
   type SurveyMarker,
   type UserLocation,
 } from '../types/survey';
@@ -13,11 +13,11 @@ import { computePolygonAreaSqMeters, formatArea } from '../utils/geometry';
 
 interface SurveyMapProps {
   markers: SurveyMarker[];
-  cables: CableTag[];
+  homepasses: HomePassTag[];
   clusters: ClusterBoundary[];
   drawingClusterPoints: GeoPoint[];
   selectedMarkerId: string | null;
-  selectedCableId: string | null;
+  selectedHomePassId: string | null;
   selectedClusterId: string | null;
   userLocation: UserLocation | null;
   initialCenter?: [number, number];
@@ -35,8 +35,8 @@ interface SurveyMapProps {
   onMapClick: (lat: number, lng: number) => void;
   onSelectMarker: (id: string) => void;
   onMarkerDragEnd: (id: string, lat: number, lng: number) => void;
-  onSelectCable: (id: string) => void;
-  onCableDragEnd: (id: string, lat: number, lng: number) => void;
+  onSelectHomePass: (id: string) => void;
+  onHomePassDragEnd: (id: string, lat: number, lng: number) => void;
   onSelectCluster: (id: string) => void;
   onClusterVertexDragEnd: (
     clusterId: string,
@@ -102,31 +102,36 @@ function escapeHtml(str: string): string {
     .replace(/>/g, '&gt;');
 }
 
-function createCableIcon(
+function createHomePassIcon(
   label: string,
   color: string,
   isSelected: boolean,
 ): L.DivIcon {
+  const shortLabel =
+    label.length > 10 ? `${label.slice(0, 9)}…` : label || 'HP';
   const border = isSelected ? '2.5px solid #0f172a' : '2px solid #ffffff';
   const scale = isSelected ? 'transform:scale(1.12);' : '';
   const shadow = isSelected
     ? 'box-shadow:0 4px 12px rgba(15,23,42,0.45);'
-    : 'box-shadow:0 2px 6px rgba(15,23,42,0.32);';
+    : 'box-shadow:0 2px 6px rgba(15,23,42,0.3);';
 
   const html = `
     <div style="display:flex;flex-direction:column;align-items:center;${scale}transition:transform 0.15s ease;">
-      <div style="background:${color};color:#ffffff;border:${border};${shadow}border-radius:7px;padding:2px 7px;font-size:10.5px;font-weight:800;letter-spacing:0.02em;white-space:nowrap;line-height:1.3;">
-        ${escapeHtml(label)}
+      <div style="background:${color};color:#ffffff;border:${border};${shadow}border-radius:7px;padding:2px 6px;font-size:10.5px;font-weight:800;white-space:nowrap;display:inline-flex;align-items:center;gap:3px;line-height:1.3;">
+        <svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg">
+          <path d="M3 10.5 12 3l9 7.5"/><path d="M5 10v10h14V10"/>
+        </svg>
+        ${escapeHtml(shortLabel)}
       </div>
-      <div style="width:0;height:0;border-left:5px solid transparent;border-right:5px solid transparent;border-top:6px solid ${isSelected ? '#0f172a' : color};margin-top:-1px;"></div>
+      <div style="width:0;height:0;border-left:4px solid transparent;border-right:4px solid transparent;border-top:5px solid ${isSelected ? '#0f172a' : color};margin-top:-1px;"></div>
     </div>
   `;
 
   return L.divIcon({
     className: 'custom-pin-wrapper',
     html,
-    iconSize: [46, 26],
-    iconAnchor: [23, 25],
+    iconSize: [52, 26],
+    iconAnchor: [26, 25],
     popupAnchor: [0, -24],
   });
 }
@@ -160,11 +165,11 @@ function formatAccuracy(accuracy: number): string {
 
 export function SurveyMap({
   markers,
-  cables,
+  homepasses,
   clusters,
   drawingClusterPoints,
   selectedMarkerId,
-  selectedCableId,
+  selectedHomePassId,
   selectedClusterId,
   userLocation,
   initialCenter,
@@ -176,8 +181,8 @@ export function SurveyMap({
   onMapClick,
   onSelectMarker,
   onMarkerDragEnd,
-  onSelectCable,
-  onCableDragEnd,
+  onSelectHomePass,
+  onHomePassDragEnd,
   onSelectCluster,
   onClusterVertexDragEnd,
 }: SurveyMapProps) {
@@ -187,7 +192,7 @@ export function SurveyMap({
   const clusterLayerRef = useRef<L.LayerGroup | null>(null);
   const draftClusterLayerRef = useRef<L.LayerGroup | null>(null);
   const markerLayerRef = useRef<L.LayerGroup | null>(null);
-  const cableLayerRef = useRef<L.LayerGroup | null>(null);
+  const homePassLayerRef = useRef<L.LayerGroup | null>(null);
   const userLocationLayerRef = useRef<L.LayerGroup | null>(null);
   const initialCenterRef = useRef<[number, number]>(
     initialCenter ?? [-6.2, 106.816666],
@@ -196,8 +201,8 @@ export function SurveyMap({
   const onMapClickRef = useRef(onMapClick);
   const onSelectMarkerRef = useRef(onSelectMarker);
   const onMarkerDragEndRef = useRef(onMarkerDragEnd);
-  const onSelectCableRef = useRef(onSelectCable);
-  const onCableDragEndRef = useRef(onCableDragEnd);
+  const onSelectHomePassRef = useRef(onSelectHomePass);
+  const onHomePassDragEndRef = useRef(onHomePassDragEnd);
   const onSelectClusterRef = useRef(onSelectCluster);
   const onClusterVertexDragEndRef = useRef(onClusterVertexDragEnd);
 
@@ -205,16 +210,16 @@ export function SurveyMap({
     onMapClickRef.current = onMapClick;
     onSelectMarkerRef.current = onSelectMarker;
     onMarkerDragEndRef.current = onMarkerDragEnd;
-    onSelectCableRef.current = onSelectCable;
-    onCableDragEndRef.current = onCableDragEnd;
+    onSelectHomePassRef.current = onSelectHomePass;
+    onHomePassDragEndRef.current = onHomePassDragEnd;
     onSelectClusterRef.current = onSelectCluster;
     onClusterVertexDragEndRef.current = onClusterVertexDragEnd;
   }, [
     onMapClick,
     onSelectMarker,
     onMarkerDragEnd,
-    onSelectCable,
-    onCableDragEnd,
+    onSelectHomePass,
+    onHomePassDragEnd,
     onSelectCluster,
     onClusterVertexDragEnd,
   ]);
@@ -234,8 +239,8 @@ export function SurveyMap({
     const clusterGroup = L.layerGroup().addTo(map);
     const draftClusterGroup = L.layerGroup().addTo(map);
     const userLayerGroup = L.layerGroup().addTo(map);
+    const homePassGroup = L.layerGroup().addTo(map);
     const layerGroup = L.layerGroup().addTo(map);
-    const cableGroup = L.layerGroup().addTo(map);
 
     map.on('click', (e: L.LeafletMouseEvent) => {
       onMapClickRef.current(e.latlng.lat, e.latlng.lng);
@@ -245,8 +250,8 @@ export function SurveyMap({
     clusterLayerRef.current = clusterGroup;
     draftClusterLayerRef.current = draftClusterGroup;
     userLocationLayerRef.current = userLayerGroup;
+    homePassLayerRef.current = homePassGroup;
     markerLayerRef.current = layerGroup;
-    cableLayerRef.current = cableGroup;
 
     return () => {
       map.remove();
@@ -254,8 +259,8 @@ export function SurveyMap({
       clusterLayerRef.current = null;
       draftClusterLayerRef.current = null;
       userLocationLayerRef.current = null;
+      homePassLayerRef.current = null;
       markerLayerRef.current = null;
-      cableLayerRef.current = null;
       tileLayerRef.current = null;
     };
   }, []);
@@ -447,47 +452,47 @@ export function SurveyMap({
   }, [markers, selectedMarkerId, canDragPins]);
 
   useEffect(() => {
-    const cableLayer = cableLayerRef.current;
-    if (!cableLayer) return;
+    const hpLayer = homePassLayerRef.current;
+    if (!hpLayer) return;
 
-    cableLayer.clearLayers();
-    const catNameMap = new Map(
-      DEFAULT_CABLE_CATEGORIES.map((c) => [c.id, c.name]),
-    );
+    hpLayer.clearLayers();
 
-    for (const c of cables) {
-      const isSelected = c.id === selectedCableId;
-      const catLabel = catNameMap.get(c.categoryId) ?? c.categoryId.toUpperCase();
-      const leafletCable = L.marker([c.lat, c.lng], {
-        icon: createCableIcon(catLabel, c.color, isSelected),
+    for (const hp of homepasses) {
+      const isSelected = hp.id === selectedHomePassId;
+      const leafletHp = L.marker([hp.lat, hp.lng], {
+        icon: createHomePassIcon(hp.title, hp.color, isSelected),
         draggable: isSelected && canDragPins,
-        zIndexOffset: isSelected ? 1050 : 100,
+        zIndexOffset: isSelected ? 1040 : 80,
       });
 
-      const routeLine =
-        c.startPoint || c.endPoint
-          ? `<div style="font-size:11px;color:#475569;">${escapeHtml(c.startPoint || '?')} &rarr; ${escapeHtml(c.endPoint || '?')}</div>`
-          : '';
-      const lenLabel = c.length ? ` • ${escapeHtml(c.length)} m` : '';
+      const subParts = [
+        HOMEPASS_TYPE_LABELS[hp.buildingType],
+        hp.street ? escapeHtml(hp.street) : '',
+        hp.clusterName ? escapeHtml(hp.clusterName) : '',
+      ].filter(Boolean);
 
-      leafletCable.bindTooltip(
-        `<div style="font-weight:700;font-size:12px;">${escapeHtml(c.title)} (${escapeHtml(catLabel)}${lenLabel})</div>${routeLine}`,
+      leafletHp.bindTooltip(
+        `<div style="font-weight:700;font-size:12px;">HP: ${escapeHtml(hp.title)}</div>${
+          subParts.length > 0
+            ? `<div style="font-size:11px;color:#475569;">${subParts.join(' • ')}</div>`
+            : ''
+        }`,
         { direction: 'top', offset: [0, -24] },
       );
 
-      leafletCable.on('click', (e) => {
+      leafletHp.on('click', (e) => {
         L.DomEvent.stopPropagation(e);
-        onSelectCableRef.current(c.id);
+        onSelectHomePassRef.current(hp.id);
       });
 
-      leafletCable.on('dragend', () => {
-        const pos = leafletCable.getLatLng();
-        onCableDragEndRef.current(c.id, pos.lat, pos.lng);
+      leafletHp.on('dragend', () => {
+        const pos = leafletHp.getLatLng();
+        onHomePassDragEndRef.current(hp.id, pos.lat, pos.lng);
       });
 
-      leafletCable.addTo(cableLayer);
+      leafletHp.addTo(hpLayer);
     }
-  }, [cables, selectedCableId, canDragPins]);
+  }, [homepasses, selectedHomePassId, canDragPins]);
 
   useEffect(() => {
     const userLayer = userLocationLayerRef.current;
