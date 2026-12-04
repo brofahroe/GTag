@@ -17,7 +17,8 @@
     "leaflet": "^1.9.4",
     "lucide-react": "^1.80.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
     "@types/node": "^24.19.2",

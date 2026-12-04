@@ -1,22 +1,41 @@
 import type { HomePassTag } from '../types/survey';
 import { haversineDistanceMeters } from './geometry';
 
-export type GeocodeProvider = 'auto' | 'arcgis' | 'osm' | 'photon' | 'google';
+export type GeocodeProvider =
+  | 'auto'
+  | 'arcgis'
+  | 'osm'
+  | 'tomtom'
+  | 'geoapify'
+  | 'locationiq'
+  | 'opencage'
+  | 'google';
 
 export const GEOCODE_PROVIDER_LABELS: Record<GeocodeProvider, string> = {
   auto: 'Auto (Semua Sumber)',
   arcgis: 'ArcGIS / Esri (Gratis)',
   osm: 'OSM Nominatim + Overpass',
-  photon: 'Photon (Komoot)',
+  tomtom: 'TomTom (Free Key)',
+  geoapify: 'Geoapify (Free Key)',
+  locationiq: 'LocationIQ (Free Key)',
+  opencage: 'OpenCage (Free Key)',
   google: 'Google Maps API',
 };
+
+export interface GeocodeApiKeys {
+  tomtom: string;
+  geoapify: string;
+  locationiq: string;
+  opencage: string;
+  google: string;
+}
 
 export interface HouseNumberCandidate {
   label: string;
   houseNumber: string;
   street: string;
   fullAddress: string;
-  source: Exclude<GeocodeProvider, 'auto'> | 'overpass';
+  source: Exclude<GeocodeProvider, 'auto'> | 'overpass' | 'ocr';
   sourceLabel: string;
 }
 
@@ -39,7 +58,8 @@ export interface NeighborSuggestion {
 }
 
 const PROVIDER_STORAGE_KEY = 'gtag-geocode-provider';
-const GOOGLE_API_KEY_STORAGE_KEY = 'gtag-google-maps-api-key';
+const API_KEYS_STORAGE_KEY = 'gtag-geocode-api-keys';
+const LEGACY_GOOGLE_KEY = 'gtag-google-maps-api-key';
 
 export function loadGeocodeProvider(): GeocodeProvider {
   try {
@@ -59,27 +79,46 @@ export function saveGeocodeProvider(provider: GeocodeProvider): void {
   }
 }
 
-export function loadGoogleMapsApiKey(): string {
+export function loadGeocodeApiKeys(): GeocodeApiKeys {
+  const env = import.meta.env;
+  const defaults: GeocodeApiKeys = {
+    tomtom: String(env.VITE_TOMTOM_API_KEY ?? '').trim(),
+    geoapify: String(env.VITE_GEOAPIFY_API_KEY ?? '').trim(),
+    locationiq: String(env.VITE_LOCATIONIQ_API_KEY ?? '').trim(),
+    opencage: String(env.VITE_OPENCAGE_API_KEY ?? '').trim(),
+    google: String(env.VITE_GOOGLE_MAPS_API_KEY ?? '').trim(),
+  };
+
   try {
-    const stored = localStorage.getItem(GOOGLE_API_KEY_STORAGE_KEY);
-    if (stored && stored.trim()) return stored.trim();
+    const legacyGoogle = localStorage.getItem(LEGACY_GOOGLE_KEY)?.trim();
+    if (legacyGoogle && !defaults.google) {
+      defaults.google = legacyGoogle;
+    }
+    const raw = localStorage.getItem(API_KEYS_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<GeocodeApiKeys>;
+    return {
+      tomtom: (parsed.tomtom ?? defaults.tomtom).trim(),
+      geoapify: (parsed.geoapify ?? defaults.geoapify).trim(),
+      locationiq: (parsed.locationiq ?? defaults.locationiq).trim(),
+      opencage: (parsed.opencage ?? defaults.opencage).trim(),
+      google: (parsed.google ?? defaults.google).trim(),
+    };
   } catch {
-    // Ignore storage errors
+    return defaults;
   }
-  return String(import.meta.env.VITE_GOOGLE_MAPS_API_KEY ?? '').trim();
 }
 
-export function saveGoogleMapsApiKey(key: string): void {
+export function saveGeocodeApiKeys(keys: GeocodeApiKeys): void {
   try {
-    const clean = key.trim();
-    if (!clean) {
-      localStorage.removeItem(GOOGLE_API_KEY_STORAGE_KEY);
-    } else {
-      localStorage.setItem(GOOGLE_API_KEY_STORAGE_KEY, clean);
-    }
+    localStorage.setItem(API_KEYS_STORAGE_KEY, JSON.stringify(keys));
   } catch {
     // Ignore storage errors
   }
+}
+
+export function countConfiguredApiKeys(keys: GeocodeApiKeys): number {
+  return Object.values(keys).filter((v) => v.trim().length > 0).length;
 }
 
 export function buildGoogleMapsUrl(lat: number, lng: number): string {
@@ -116,9 +155,7 @@ interface ArcGisReverseResponse {
     Address?: string;
     Block?: string;
     Neighborhood?: string;
-    City?: string;
   };
-  error?: { message?: string };
 }
 
 async function queryArcGis(
@@ -178,7 +215,7 @@ async function queryArcGis(
 }
 
 // ============================================================================
-// 2. OpenStreetMap Nominatim + Overpass API (Gratis)
+// 2. OpenStreetMap Nominatim + Overpass API (Gratis tanpa API Key)
 // ============================================================================
 
 interface NominatimResponse {
@@ -338,72 +375,273 @@ async function queryOverpassNearestHouse(
 }
 
 // ============================================================================
-// 3. Photon by Komoot (Gratis tanpa API Key)
+// 3. TomTom Reverse Geocode (2.500 req/hari GRATIS tanpa kartu kredit)
 // ============================================================================
 
-interface PhotonResponse {
+interface TomTomResponse {
+  addresses?: Array<{
+    address?: {
+      streetNumber?: string;
+      streetName?: string;
+      street?: string;
+      municipalitySubdivision?: string;
+      freeformAddress?: string;
+    };
+  }>;
+  detailedError?: { message?: string };
+}
+
+async function queryTomTom(
+  lat: number,
+  lng: number,
+  apiKey: string,
+): Promise<{ candidate: HouseNumberCandidate | null; error?: string }> {
+  if (!apiKey) {
+    return {
+      candidate: null,
+      error: 'API Key TomTom belum diisi (daftar gratis di developer.tomtom.com).',
+    };
+  }
+  try {
+    const url = `https://api.tomtom.com/search/2/reverseGeocode/${encodeURIComponent(
+      `${lat},${lng}`,
+    )}.json?key=${encodeURIComponent(apiKey)}&radius=50&returnSpeedLimit=false`;
+    const res = await fetchWithTimeout(url, { method: 'GET' }, 6000);
+    if (!res.ok) {
+      return { candidate: null, error: `TomTom API gagal (${res.status}).` };
+    }
+    const data = (await res.json()) as TomTomResponse;
+    const addr = data.addresses?.[0]?.address;
+    if (!addr) return { candidate: null };
+
+    const houseNumber = (addr.streetNumber ?? '').trim();
+    const street = (
+      addr.streetName ??
+      addr.street ??
+      addr.municipalitySubdivision ??
+      ''
+    ).trim();
+    const fullAddress = (addr.freeformAddress ?? '').trim();
+
+    return {
+      candidate: {
+        label: houseNumber,
+        houseNumber,
+        street,
+        fullAddress,
+        source: 'tomtom',
+        sourceLabel: 'TomTom',
+      },
+    };
+  } catch {
+    return { candidate: null, error: 'Gagal menghubungi TomTom API.' };
+  }
+}
+
+// ============================================================================
+// 4. Geoapify Reverse Geocoding (3.000 req/hari GRATIS tanpa kartu kredit)
+// ============================================================================
+
+interface GeoapifyResponse {
   features?: Array<{
     properties?: {
       housenumber?: string;
       street?: string;
       name?: string;
-      locality?: string;
-      district?: string;
-      city?: string;
+      formatted?: string;
+      suburb?: string;
     };
   }>;
+  message?: string;
 }
 
-async function queryPhoton(
+async function queryGeoapify(
   lat: number,
   lng: number,
-): Promise<HouseNumberCandidate | null> {
+  apiKey: string,
+): Promise<{ candidate: HouseNumberCandidate | null; error?: string }> {
+  if (!apiKey) {
+    return {
+      candidate: null,
+      error: 'API Key Geoapify belum diisi (daftar gratis di geoapify.com).',
+    };
+  }
   try {
-    const url = `https://photon.komoot.io/reverse?lat=${encodeURIComponent(
+    const url = `https://api.geoapify.com/v1/geocode/reverse?lat=${encodeURIComponent(
       lat,
-    )}&lon=${encodeURIComponent(lng)}&limit=3`;
-    const res = await fetchWithTimeout(url, { method: 'GET' }, 5000);
-    if (!res.ok) return null;
-    const data = (await res.json()) as PhotonResponse;
-    const features = data.features ?? [];
-    if (features.length === 0) return null;
+    )}&lon=${encodeURIComponent(lng)}&lang=id&apiKey=${encodeURIComponent(apiKey)}`;
+    const res = await fetchWithTimeout(url, { method: 'GET' }, 6000);
+    if (!res.ok) {
+      return { candidate: null, error: `Geoapify API gagal (${res.status}).` };
+    }
+    const data = (await res.json()) as GeoapifyResponse;
+    const p = data.features?.[0]?.properties;
+    if (!p) return { candidate: null };
 
-    // Prefer a feature that actually has a housenumber
-    const picked =
-      features.find((f) => Boolean(f.properties?.housenumber?.trim())) ??
-      features[0];
-    const p = picked.properties ?? {};
     const houseNumber = (p.housenumber ?? '').trim();
-    const street = (p.street ?? (p.name && !houseNumber ? p.name : '')).trim();
+    const street = (p.street ?? p.suburb ?? '').trim();
+    const rawName = (p.name ?? '').trim();
     const buildingName =
-      p.name && p.name.trim().toLowerCase() !== street.toLowerCase()
-        ? p.name.trim()
-        : '';
-    const fullAddress = [
-      street,
-      houseNumber ? `No. ${houseNumber}` : '',
-      p.locality,
-      p.district,
-      p.city,
-    ]
-      .filter(Boolean)
-      .join(', ');
+      rawName && rawName.toLowerCase() !== street.toLowerCase() ? rawName : '';
+    const fullAddress = (p.formatted ?? '').trim();
 
     return {
-      label: houseNumber || buildingName,
-      houseNumber,
-      street,
-      fullAddress,
-      source: 'photon',
-      sourceLabel: 'Photon',
+      candidate: {
+        label: houseNumber || buildingName,
+        houseNumber,
+        street,
+        fullAddress,
+        source: 'geoapify',
+        sourceLabel: 'Geoapify',
+      },
     };
   } catch {
-    return null;
+    return { candidate: null, error: 'Gagal menghubungi Geoapify API.' };
   }
 }
 
 // ============================================================================
-// 4. Google Maps Geocoding API (Opsional dengan API Key)
+// 5. LocationIQ Reverse Geocoding (5.000 req/hari GRATIS tanpa kartu kredit)
+// ============================================================================
+
+interface LocationIqResponse {
+  display_name?: string;
+  address?: {
+    house_number?: string;
+    road?: string;
+    residential?: string;
+    neighbourhood?: string;
+    suburb?: string;
+    building?: string;
+  };
+  error?: string;
+}
+
+async function queryLocationIq(
+  lat: number,
+  lng: number,
+  apiKey: string,
+): Promise<{ candidate: HouseNumberCandidate | null; error?: string }> {
+  if (!apiKey) {
+    return {
+      candidate: null,
+      error: 'API Key LocationIQ belum diisi (daftar gratis di locationiq.com).',
+    };
+  }
+  try {
+    const url = `https://us1.locationiq.com/v1/reverse?key=${encodeURIComponent(
+      apiKey,
+    )}&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(
+      lng,
+    )}&format=json&addressdetails=1&accept-language=id`;
+    const res = await fetchWithTimeout(url, { method: 'GET' }, 6000);
+    if (!res.ok) {
+      return {
+        candidate: null,
+        error: `LocationIQ API gagal (${res.status}).`,
+      };
+    }
+    const data = (await res.json()) as LocationIqResponse;
+    const a = data.address;
+    if (!a) return { candidate: null };
+
+    const houseNumber = (a.house_number ?? '').trim();
+    const street = (
+      a.road ??
+      a.residential ??
+      a.neighbourhood ??
+      a.suburb ??
+      ''
+    ).trim();
+    const buildingName = (a.building ?? '').trim();
+    const fullAddress = (data.display_name ?? '').trim();
+
+    return {
+      candidate: {
+        label: houseNumber || buildingName,
+        houseNumber,
+        street,
+        fullAddress,
+        source: 'locationiq',
+        sourceLabel: 'LocationIQ',
+      },
+    };
+  } catch {
+    return { candidate: null, error: 'Gagal menghubungi LocationIQ API.' };
+  }
+}
+
+// ============================================================================
+// 6. OpenCage Geocoder (2.500 req/hari GRATIS tanpa kartu kredit)
+// ============================================================================
+
+interface OpenCageResponse {
+  results?: Array<{
+    formatted?: string;
+    components?: {
+      house_number?: string;
+      road?: string;
+      residential?: string;
+      neighbourhood?: string;
+      suburb?: string;
+      building?: string;
+    };
+  }>;
+  status?: { code?: number; message?: string };
+}
+
+async function queryOpenCage(
+  lat: number,
+  lng: number,
+  apiKey: string,
+): Promise<{ candidate: HouseNumberCandidate | null; error?: string }> {
+  if (!apiKey) {
+    return {
+      candidate: null,
+      error: 'API Key OpenCage belum diisi (daftar gratis di opencagedata.com).',
+    };
+  }
+  try {
+    const url = `https://api.opencagedata.com/geocode/v1/json?q=${encodeURIComponent(
+      `${lat}+${lng}`,
+    )}&key=${encodeURIComponent(apiKey)}&language=id&no_annotations=1`;
+    const res = await fetchWithTimeout(url, { method: 'GET' }, 6000);
+    if (!res.ok) {
+      return { candidate: null, error: `OpenCage API gagal (${res.status}).` };
+    }
+    const data = (await res.json()) as OpenCageResponse;
+    const first = data.results?.[0];
+    const c = first?.components;
+    if (!c) return { candidate: null };
+
+    const houseNumber = (c.house_number ?? '').trim();
+    const street = (
+      c.road ??
+      c.residential ??
+      c.neighbourhood ??
+      c.suburb ??
+      ''
+    ).trim();
+    const buildingName = (c.building ?? '').trim();
+    const fullAddress = (first?.formatted ?? '').trim();
+
+    return {
+      candidate: {
+        label: houseNumber || buildingName,
+        houseNumber,
+        street,
+        fullAddress,
+        source: 'opencage',
+        sourceLabel: 'OpenCage',
+      },
+    };
+  } catch {
+    return { candidate: null, error: 'Gagal menghubungi OpenCage API.' };
+  }
+}
+
+// ============================================================================
+// 7. Google Maps Geocoding API (Opsional dengan API Key)
 // ============================================================================
 
 interface GoogleGeocodeResponse {
@@ -427,7 +665,7 @@ async function queryGoogleGeocoding(
   if (!apiKey) {
     return {
       candidate: null,
-      error: 'API Key Google Maps belum diisi di Pengaturan Geocoding.',
+      error: 'API Key Google Maps belum diisi di Pengaturan API Key.',
     };
   }
   try {
@@ -452,7 +690,6 @@ async function queryGoogleGeocoding(
     const results = data.results ?? [];
     if (results.length === 0) return { candidate: null };
 
-    // Prefer first result containing street_number or premise/subpremise
     const findComp = (
       comps: NonNullable<GoogleGeocodeResponse['results']>[number]['address_components'],
       type: string,
@@ -512,68 +749,56 @@ function dedupeCandidates(
   return out;
 }
 
+function wrapSingleResult(
+  candidate: HouseNumberCandidate | null,
+  error?: string,
+): HouseNumberGrabResult {
+  return {
+    houseNumber: candidate?.houseNumber ?? '',
+    buildingName: candidate && !candidate.houseNumber ? candidate.label : '',
+    street: candidate?.street ?? '',
+    fullAddress: candidate?.fullAddress ?? '',
+    source:
+      candidate && candidate.source !== 'ocr' ? candidate.source : 'none',
+    sourceLabel: candidate?.sourceLabel ?? '',
+    candidates: dedupeCandidates([candidate]),
+    error,
+  };
+}
+
 export async function grabHouseNumberFromMap(
   lat: number,
   lng: number,
   provider: GeocodeProvider = loadGeocodeProvider(),
-  googleApiKey: string = loadGoogleMapsApiKey(),
+  apiKeys: GeocodeApiKeys = loadGeocodeApiKeys(),
 ): Promise<HouseNumberGrabResult> {
   if (provider === 'arcgis') {
-    const arc = await queryArcGis(lat, lng);
-    return {
-      houseNumber: arc?.houseNumber ?? '',
-      buildingName: arc && !arc.houseNumber ? arc.label : '',
-      street: arc?.street ?? '',
-      fullAddress: arc?.fullAddress ?? '',
-      source: arc ? 'arcgis' : 'none',
-      sourceLabel: arc ? 'ArcGIS' : '',
-      candidates: dedupeCandidates([arc]),
-    };
+    return wrapSingleResult(await queryArcGis(lat, lng));
   }
-
-  if (provider === 'photon') {
-    const ph = await queryPhoton(lat, lng);
-    return {
-      houseNumber: ph?.houseNumber ?? '',
-      buildingName: ph && !ph.houseNumber ? ph.label : '',
-      street: ph?.street ?? '',
-      fullAddress: ph?.fullAddress ?? '',
-      source: ph ? 'photon' : 'none',
-      sourceLabel: ph ? 'Photon' : '',
-      candidates: dedupeCandidates([ph]),
-    };
+  if (provider === 'tomtom') {
+    const r = await queryTomTom(lat, lng, apiKeys.tomtom);
+    return wrapSingleResult(r.candidate, r.error);
   }
-
+  if (provider === 'geoapify') {
+    const r = await queryGeoapify(lat, lng, apiKeys.geoapify);
+    return wrapSingleResult(r.candidate, r.error);
+  }
+  if (provider === 'locationiq') {
+    const r = await queryLocationIq(lat, lng, apiKeys.locationiq);
+    return wrapSingleResult(r.candidate, r.error);
+  }
+  if (provider === 'opencage') {
+    const r = await queryOpenCage(lat, lng, apiKeys.opencage);
+    return wrapSingleResult(r.candidate, r.error);
+  }
   if (provider === 'google') {
-    const { candidate, error } = await queryGoogleGeocoding(
-      lat,
-      lng,
-      googleApiKey,
-    );
-    return {
-      houseNumber: candidate?.houseNumber ?? '',
-      buildingName: candidate && !candidate.houseNumber ? candidate.label : '',
-      street: candidate?.street ?? '',
-      fullAddress: candidate?.fullAddress ?? '',
-      source: candidate ? 'google' : 'none',
-      sourceLabel: candidate ? 'Google' : '',
-      candidates: dedupeCandidates([candidate]),
-      error,
-    };
+    const r = await queryGoogleGeocoding(lat, lng, apiKeys.google);
+    return wrapSingleResult(r.candidate, r.error);
   }
-
   if (provider === 'osm') {
     const nom = await queryNominatim(lat, lng);
     if (nom?.houseNumber) {
-      return {
-        houseNumber: nom.houseNumber,
-        buildingName: '',
-        street: nom.street,
-        fullAddress: nom.fullAddress,
-        source: 'osm',
-        sourceLabel: 'OSM',
-        candidates: dedupeCandidates([nom]),
-      };
+      return wrapSingleResult(nom);
     }
     const ov = await queryOverpassNearestHouse(lat, lng);
     const primary = ov?.houseNumber ? ov : nom?.label ? nom : ov;
@@ -582,27 +807,49 @@ export async function grabHouseNumberFromMap(
       buildingName: primary && !primary.houseNumber ? primary.label : '',
       street: ov?.street || nom?.street || '',
       fullAddress: nom?.fullAddress ?? '',
-      source: primary ? primary.source : 'none',
+      source: primary && primary.source !== 'ocr' ? primary.source : 'none',
       sourceLabel: primary ? primary.sourceLabel : '',
       candidates: dedupeCandidates([ov, nom]),
     };
   }
 
-  // Auto mode: query Google (if key available), ArcGIS, OSM Nominatim, and Photon in parallel
-  const [googleRes, arcRes, nomRes, photonRes] = await Promise.all([
-    googleApiKey
-      ? queryGoogleGeocoding(lat, lng, googleApiKey)
+  // Auto mode: run all free providers + any configured free-key providers in parallel
+  const [
+    googleRes,
+    tomtomRes,
+    arcRes,
+    geoapifyRes,
+    locationIqRes,
+    openCageRes,
+    nomRes,
+  ] = await Promise.all([
+    apiKeys.google
+      ? queryGoogleGeocoding(lat, lng, apiKeys.google)
+      : Promise.resolve({ candidate: null as HouseNumberCandidate | null }),
+    apiKeys.tomtom
+      ? queryTomTom(lat, lng, apiKeys.tomtom)
       : Promise.resolve({ candidate: null as HouseNumberCandidate | null }),
     queryArcGis(lat, lng),
+    apiKeys.geoapify
+      ? queryGeoapify(lat, lng, apiKeys.geoapify)
+      : Promise.resolve({ candidate: null as HouseNumberCandidate | null }),
+    apiKeys.locationiq
+      ? queryLocationIq(lat, lng, apiKeys.locationiq)
+      : Promise.resolve({ candidate: null as HouseNumberCandidate | null }),
+    apiKeys.opencage
+      ? queryOpenCage(lat, lng, apiKeys.opencage)
+      : Promise.resolve({ candidate: null as HouseNumberCandidate | null }),
     queryNominatim(lat, lng),
-    queryPhoton(lat, lng),
   ]);
 
   const orderedBase: Array<HouseNumberCandidate | null> = [
     googleRes.candidate,
+    tomtomRes.candidate,
     arcRes,
+    geoapifyRes.candidate,
+    locationIqRes.candidate,
+    openCageRes.candidate,
     nomRes,
-    photonRes,
   ];
 
   let overpassRes: HouseNumberCandidate | null = null;
@@ -613,13 +860,15 @@ export async function grabHouseNumberFromMap(
 
   const allOrdered: Array<HouseNumberCandidate | null> = [
     googleRes.candidate,
+    tomtomRes.candidate,
     arcRes,
+    geoapifyRes.candidate,
+    locationIqRes.candidate,
+    openCageRes.candidate,
     nomRes,
     overpassRes,
-    photonRes,
   ];
 
-  // Pick best primary: first with explicit houseNumber, else first with building/place label
   const primary =
     allOrdered.find((c) => Boolean(c?.houseNumber)) ??
     allOrdered.find((c) => Boolean(c?.label)) ??
@@ -627,17 +876,11 @@ export async function grabHouseNumberFromMap(
 
   const street =
     primary?.street ||
-    arcRes?.street ||
-    nomRes?.street ||
-    photonRes?.street ||
-    overpassRes?.street ||
+    allOrdered.find((c) => Boolean(c?.street))?.street ||
     '';
   const fullAddress =
     primary?.fullAddress ||
-    googleRes.candidate?.fullAddress ||
-    arcRes?.fullAddress ||
-    nomRes?.fullAddress ||
-    photonRes?.fullAddress ||
+    allOrdered.find((c) => Boolean(c?.fullAddress))?.fullAddress ||
     '';
 
   return {
@@ -645,19 +888,18 @@ export async function grabHouseNumberFromMap(
     buildingName: primary && !primary.houseNumber ? primary.label : '',
     street,
     fullAddress,
-    source: primary ? primary.source : 'none',
+    source: primary && primary.source !== 'ocr' ? primary.source : 'none',
     sourceLabel: primary ? primary.sourceLabel : '',
     candidates: dedupeCandidates(allOrdered),
   };
 }
 
 // ============================================================================
-// 5. Smart Neighbor Prediction (Prediksi dari HomePass Tetangga Terdekat)
+// 8. Smart Neighbor Prediction (Prediksi dari HomePass Tetangga Terdekat)
 // ============================================================================
 
 function incrementFormattedNumber(raw: string, delta: number): string | null {
   const trimmed = raw.trim();
-  // Match the last numeric sequence in the string (e.g. "A-05" -> prefix "A-", num "05", suffix "")
   const match = /^(.*?)(\d+)([A-Za-z]?)$/.exec(trimmed);
   if (!match) return null;
   const [, prefix, digits, suffix] = match;
@@ -685,11 +927,9 @@ export function suggestHouseNumbersFromNeighbors(
       .map((hp) => hp.title.trim().toLowerCase()),
   );
 
-  // Find closest tagged HomePass within 120 meters that has a parseable number
   let nearest: { hp: HomePassTag; dist: number } | null = null;
   for (const hp of existingHomePasses) {
     if (hp.id === excludeId) continue;
-    // Skip generic fallback names like HP#1
     if (/^HP#\d+$/i.test(hp.title.trim())) continue;
     if (!/\d+/.test(hp.title.trim())) continue;
 

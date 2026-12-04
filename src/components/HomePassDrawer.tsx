@@ -7,6 +7,7 @@ import {
   Plus,
   RefreshCw,
   Save,
+  ScanText,
   Sparkles,
   Tag,
   Trash2,
@@ -26,15 +27,18 @@ import {
 import {
   GEOCODE_PROVIDER_LABELS,
   buildGoogleMapsUrl,
+  countConfiguredApiKeys,
   grabHouseNumberFromMap,
+  loadGeocodeApiKeys,
   loadGeocodeProvider,
-  loadGoogleMapsApiKey,
+  saveGeocodeApiKeys,
   saveGeocodeProvider,
-  saveGoogleMapsApiKey,
   suggestHouseNumbersFromNeighbors,
+  type GeocodeApiKeys,
   type GeocodeProvider,
   type HouseNumberCandidate,
 } from '../utils/geocode';
+import { scanHouseNumberPlaque } from '../utils/ocr';
 
 interface HomePassDrawerProps {
   homepass: HomePassTag | null;
@@ -139,17 +143,29 @@ export function HomePassDrawer({
   const [provider, setProvider] = useState<GeocodeProvider>(() =>
     loadGeocodeProvider(),
   );
-  const [googleApiKey, setGoogleApiKey] = useState<string>(() =>
-    loadGoogleMapsApiKey(),
+  const [apiKeys, setApiKeys] = useState<GeocodeApiKeys>(() =>
+    loadGeocodeApiKeys(),
   );
   const [showApiKeyBox, setShowApiKeyBox] = useState(false);
   const [grabbing, setGrabbing] = useState(isNew);
+  const [scanningOcr, setScanningOcr] = useState(false);
+  const [ocrProgress, setOcrProgress] = useState(0);
   const [grabInfo, setGrabInfo] = useState<{
     tone: 'ok' | 'warn' | 'err';
     text: string;
   } | null>(null);
   const [candidates, setCandidates] = useState<HouseNumberCandidate[]>([]);
   const userEditedTitleRef = useRef(false);
+
+  const configuredKeyCount = countConfiguredApiKeys(apiKeys);
+
+  const updateApiKey = (field: keyof GeocodeApiKeys, val: string) => {
+    setApiKeys((prev) => {
+      const next = { ...prev, [field]: val.trim() };
+      saveGeocodeApiKeys(next);
+      return next;
+    });
+  };
 
   const neighborSuggestions = useMemo(() => {
     const parsedLat = Number(lat);
@@ -170,12 +186,12 @@ export function HomePassDrawer({
       if (!homepass) return;
       try {
         const currentProvider = loadGeocodeProvider();
-        const currentKey = loadGoogleMapsApiKey();
+        const currentKeys = loadGeocodeApiKeys();
         const res = await grabHouseNumberFromMap(
           homepass.lat,
           homepass.lng,
           currentProvider,
-          currentKey,
+          currentKeys,
         );
         if (cancelled) return;
         setCandidates(res.candidates);
@@ -192,7 +208,7 @@ export function HomePassDrawer({
         } else {
           setGrabInfo({
             tone: 'warn',
-            text: 'No. rumah tidak ditemukan di peta — coba sumber lain, saran tetangga, atau isi manual.',
+            text: 'No. rumah tidak ditemukan di peta — coba sumber lain, Scan Plang (OCR), saran tetangga, atau isi manual.',
           });
         }
         if (res.street) setStreet((prev) => prev || res.street);
@@ -223,7 +239,7 @@ export function HomePassDrawer({
         parsedLat,
         parsedLng,
         selectedProvider,
-        googleApiKey,
+        apiKeys,
       );
       setCandidates(res.candidates);
       const detectedTitle = res.houseNumber || res.buildingName;
@@ -246,6 +262,67 @@ export function HomePassDrawer({
       if (res.fullAddress) setFullAddress(res.fullAddress);
     } finally {
       setGrabbing(false);
+    }
+  };
+
+  const handleScanPlaqueOcr = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setScanningOcr(true);
+    setOcrProgress(0);
+    setGrabInfo(null);
+    try {
+      const [ocrResult, compressed] = await Promise.all([
+        scanHouseNumberPlaque(file, (pct) => setOcrProgress(pct)),
+        compressImage(file).catch(() => null),
+      ]);
+
+      if (compressed) {
+        setPhotos((prev) => [...prev, compressed]);
+      }
+
+      if (ocrResult.candidates.length > 0) {
+        const ocrCands: HouseNumberCandidate[] = ocrResult.candidates.map(
+          (val) => ({
+            label: val,
+            houseNumber: val,
+            street: '',
+            fullAddress: '',
+            source: 'ocr',
+            sourceLabel: 'OCR',
+          }),
+        );
+        setCandidates((prev) => {
+          const seen = new Set(ocrCands.map((c) => c.label.toLowerCase()));
+          return [
+            ...ocrCands,
+            ...prev.filter((p) => !seen.has(p.label.toLowerCase())),
+          ];
+        });
+        userEditedTitleRef.current = true;
+        setTitle(ocrResult.bestMatch);
+        setHouseNumber(ocrResult.bestMatch);
+        setGrabInfo({
+          tone: 'ok',
+          text: `OCR membaca plang: "${ocrResult.bestMatch}" (+ foto dilampirkan)`,
+        });
+      } else {
+        setGrabInfo({
+          tone: 'warn',
+          text: ocrResult.rawText
+            ? `OCR tidak mendeteksi pola nomor rumah (teks terbaca: "${ocrResult.rawText.slice(0, 40)}").`
+            : 'Teks plang tidak terbaca — pastikan foto terang & fokus ke nomor rumah.',
+        });
+      }
+    } catch (err) {
+      setGrabInfo({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'Gagal menjalankan scan OCR.',
+      });
+    } finally {
+      setScanningOcr(false);
+      setOcrProgress(0);
+      e.target.value = '';
     }
   };
 
@@ -466,12 +543,19 @@ export function HomePassDrawer({
                       const next = e.target.value as GeocodeProvider;
                       setProvider(next);
                       saveGeocodeProvider(next);
-                      if (next === 'google' && !googleApiKey) {
+                      if (
+                        (next === 'tomtom' && !apiKeys.tomtom) ||
+                        (next === 'geoapify' && !apiKeys.geoapify) ||
+                        (next === 'locationiq' && !apiKeys.locationiq) ||
+                        (next === 'opencage' && !apiKeys.opencage) ||
+                        (next === 'google' && !apiKeys.google)
+                      ) {
                         setShowApiKeyBox(true);
                       }
                     }}
                     style={{
                       flex: 1,
+                      minWidth: 0,
                       padding: '6px 8px',
                       borderRadius: 7,
                       border: '1px solid #cbd5e1',
@@ -491,7 +575,7 @@ export function HomePassDrawer({
                   </select>
                   <button
                     type="button"
-                    disabled={grabbing}
+                    disabled={grabbing || scanningOcr}
                     onClick={() => void handleManualGrab(provider)}
                     style={{
                       padding: '6px 10px',
@@ -514,62 +598,135 @@ export function HomePassDrawer({
                   <button
                     type="button"
                     onClick={() => setShowApiKeyBox((prev) => !prev)}
-                    title="Atur Google Maps API Key (opsional)"
+                    title="Atur Free API Keys (TomTom, Geoapify, LocationIQ, OpenCage, Google)"
                     style={{
                       padding: '6px 7px',
                       borderRadius: 7,
                       border: '1px solid #cbd5e1',
                       background: showApiKeyBox ? '#eff6ff' : '#ffffff',
-                      color: googleApiKey ? '#059669' : '#64748b',
+                      color: configuredKeyCount > 0 ? '#059669' : '#64748b',
                       cursor: 'pointer',
-                      display: 'flex',
+                      display: 'inline-flex',
                       alignItems: 'center',
+                      gap: 3,
+                      fontSize: 11,
+                      fontWeight: 700,
                     }}
                   >
                     <KeyRound size={13} />
+                    {configuredKeyCount > 0 && <span>{configuredKeyCount}</span>}
                   </button>
                 </div>
 
+                {/* Camera / Plaque OCR Button */}
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                    padding: '7px 10px',
+                    borderRadius: 7,
+                    border: '1px dashed #2563eb',
+                    background: '#eff6ff',
+                    color: '#1d4ed8',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    cursor: scanningOcr ? 'wait' : 'pointer',
+                    opacity: scanningOcr ? 0.75 : 1,
+                  }}
+                >
+                  <ScanText size={14} />
+                  {scanningOcr
+                    ? `Membaca Plang (OCR)... ${ocrProgress}%`
+                    : 'Scan Nomor Rumah via Kamera (OCR Gratis)'}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    disabled={scanningOcr}
+                    onChange={(e) => void handleScanPlaqueOcr(e)}
+                    style={{ display: 'none' }}
+                  />
+                </label>
+
                 {showApiKeyBox && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                      padding: 8,
+                      borderRadius: 7,
+                      background: '#ffffff',
+                      border: '1px solid #cbd5e1',
+                    }}
+                  >
+                    <div style={{ fontSize: 11, fontWeight: 700, color: '#0f172a' }}>
+                      Free API Keys (Tersimpan Lokal di Browser)
+                    </div>
                     <input
                       type="password"
-                      value={googleApiKey}
-                      onChange={(e) => {
-                        setGoogleApiKey(e.target.value);
-                        saveGoogleMapsApiKey(e.target.value);
-                      }}
-                      placeholder="Google Maps Geocoding API Key (opsional)..."
-                      style={{
-                        ...inputStyle,
-                        padding: '6px 8px',
-                        fontSize: 11.5,
-                      }}
+                      value={apiKeys.tomtom}
+                      onChange={(e) => updateApiKey('tomtom', e.target.value)}
+                      placeholder="TomTom API Key (2.500/hari gratis — developer.tomtom.com)"
+                      style={{ ...inputStyle, padding: '6px 8px', fontSize: 11.5 }}
+                    />
+                    <input
+                      type="password"
+                      value={apiKeys.geoapify}
+                      onChange={(e) => updateApiKey('geoapify', e.target.value)}
+                      placeholder="Geoapify API Key (3.000/hari gratis — geoapify.com)"
+                      style={{ ...inputStyle, padding: '6px 8px', fontSize: 11.5 }}
+                    />
+                    <input
+                      type="password"
+                      value={apiKeys.locationiq}
+                      onChange={(e) => updateApiKey('locationiq', e.target.value)}
+                      placeholder="LocationIQ API Key (5.000/hari gratis — locationiq.com)"
+                      style={{ ...inputStyle, padding: '6px 8px', fontSize: 11.5 }}
+                    />
+                    <input
+                      type="password"
+                      value={apiKeys.opencage}
+                      onChange={(e) => updateApiKey('opencage', e.target.value)}
+                      placeholder="OpenCage API Key (2.500/hari gratis — opencagedata.com)"
+                      style={{ ...inputStyle, padding: '6px 8px', fontSize: 11.5 }}
+                    />
+                    <input
+                      type="password"
+                      value={apiKeys.google}
+                      onChange={(e) => updateApiKey('google', e.target.value)}
+                      placeholder="Google Maps Geocoding API Key (opsional)"
+                      style={{ ...inputStyle, padding: '6px 8px', fontSize: 11.5 }}
                     />
                     <div style={{ fontSize: 10.5, color: '#64748b' }}>
-                      Opsional: aktifkan <em>Geocoding API</em> di Google Cloud
-                      untuk pencarian nomor rumah via Google Maps.
+                      Mode <strong>Auto</strong> otomatis menggabungkan ArcGIS, OSM,
+                      dan semua sumber yang API Key-nya sudah diisi di atas.
                     </div>
                   </div>
                 )}
 
-                {(grabbing || grabInfo) && (
+                {(grabbing || scanningOcr || grabInfo) && (
                   <div
                     style={{
                       fontSize: 11,
-                      color: grabbing
-                        ? '#2563eb'
-                        : grabInfo?.tone === 'ok'
-                          ? '#047857'
-                          : grabInfo?.tone === 'err'
-                            ? '#b91c1c'
-                            : '#64748b',
+                      color:
+                        grabbing || scanningOcr
+                          ? '#2563eb'
+                          : grabInfo?.tone === 'ok'
+                            ? '#047857'
+                            : grabInfo?.tone === 'err'
+                              ? '#b91c1c'
+                              : '#64748b',
                       fontWeight: 500,
                     }}
                   >
-                    {grabbing
-                      ? `Mencari nomor rumah (${GEOCODE_PROVIDER_LABELS[provider]})...`
-                      : grabInfo?.text}
+                    {scanningOcr
+                      ? `Memproses OCR plang nomor rumah (${ocrProgress}%)...`
+                      : grabbing
+                        ? `Mencari nomor rumah (${GEOCODE_PROVIDER_LABELS[provider]})...`
+                        : grabInfo?.text}
                   </div>
                 )}
 

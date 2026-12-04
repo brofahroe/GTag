@@ -25,9 +25,10 @@
   - Klik rumah di peta (atau gunakan **Tag HP di GPS**) untuk menandai titik HomePass — otomatis mencari **nomor rumah** & nama jalan dari beberapa sumber peta dan langsung menjadikannya **judul titik (`title`)**:
     1. **Auto (Semua Sumber)** — menggabungkan hasil dari seluruh penyedia sekaligus dan menampilkan chip kandidat 1-klik.
     2. **ArcGIS / Esri World Geocoder** *(Gratis tanpa API Key, cakupan nomor rumah Indonesia sangat baik)*.
-    3. **OSM Nominatim + Overpass API** *(Gratis, mengambil `addr:housenumber` & nama bangunan dalam radius 30 m)*.
-    4. **Photon (Komoot)** *(Gratis, cepat)*.
-    5. **Google Maps Geocoding API** *(Opsional dengan API Key di pengaturan drawer atau `VITE_GOOGLE_MAPS_API_KEY`)*.
+    3. **OSM Nominatim + Overpass API** *(Gratis tanpa API Key, mengambil `addr:housenumber` & nama bangunan dalam radius 30 m)*.
+    4. **TomTom**, **Geoapify**, **LocationIQ**, dan **OpenCage** *(Free API Key tanpa kartu kredit — atur via tombol ikon kunci di drawer atau `.env`)*.
+    5. **Google Maps Geocoding API** *(Opsional dengan API Key)*.
+    6. **Scan Nomor Rumah via Kamera (OCR)** *(100% gratis & on-device menggunakan Tesseract.js — otomatis membaca plang nomor rumah & melampirkan fotonya ke dokumentasi)*.
   - **Saran Tetangga Otomatis (`+1`, `+2`, `-1`, `-2`)**: memprediksi nomor rumah berikutnya dari HomePass terdekat (mempertahankan format blok seperti `A-05 → A-06 / A-07`) + tautan cepat **Cek Google Maps** langsung di koordinat titik.
   - Dilengkapi jenis bangunan (`Rumah`, `Ruko / Toko`, `Kantor`, `Apartemen`, `Kos / Kontrakan`, `Lainnya`), deteksi **Cluster** otomatis jika berada di dalam boundary, kolom **FAT / ODP Terdekat**, foto dokumentasi, serta label nomor rumah langsung di peta.
   - Mendukung sinkronisasi otomatis ke Firestore (`homepasses`) dan impor/ekspor GeoJSON, KML, serta CSV.
