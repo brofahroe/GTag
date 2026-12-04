@@ -2,6 +2,7 @@ import type {
   ClusterBoundary,
   HomePassTag,
   SurveyCategory,
+  SurveyFolder,
   SurveyMarker,
   SyncPayload,
   SyncSettings,
@@ -629,10 +630,12 @@ export function buildSyncPayload(
   categories: SurveyCategory[],
   homepasses: HomePassTag[] = [],
   clusters: ClusterBoundary[] = [],
+  folders: SurveyFolder[] = [],
 ): SyncPayload {
   return {
-    version: 4,
+    version: 5,
     exportedAt: new Date().toISOString(),
+    folders,
     markers,
     homepasses,
     clusters,

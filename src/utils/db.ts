@@ -4,11 +4,12 @@ import {
   type ClusterBoundary,
   type HomePassTag,
   type SurveyCategory,
+  type SurveyFolder,
   type SurveyMarker,
 } from '../types/survey';
 
 const DB_NAME = 'gtag-db';
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 
 interface GTagDB {
   markers: {
@@ -26,6 +27,10 @@ interface GTagDB {
   clusters: {
     key: string;
     value: ClusterBoundary;
+  };
+  folders: {
+    key: string;
+    value: SurveyFolder;
   };
 }
 
@@ -46,6 +51,9 @@ function getDB(): Promise<IDBPDatabase<GTagDB>> {
         }
         if (!db.objectStoreNames.contains('clusters')) {
           db.createObjectStore('clusters', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('folders')) {
+          db.createObjectStore('folders', { keyPath: 'id' });
         }
       },
     });
@@ -193,4 +201,31 @@ export async function deleteHomePass(id: string): Promise<void> {
 export async function clearAllHomePasses(): Promise<void> {
   const db = await getDB();
   await db.clear('homepasses');
+}
+
+export async function getAllFolders(): Promise<SurveyFolder[]> {
+  const db = await getDB();
+  const items = await db.getAll('folders');
+  return items.sort(
+    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+  );
+}
+
+export async function saveFolder(folder: SurveyFolder): Promise<void> {
+  const db = await getDB();
+  await db.put('folders', folder);
+}
+
+export async function bulkSaveFolders(folders: SurveyFolder[]): Promise<void> {
+  const db = await getDB();
+  const tx = db.transaction('folders', 'readwrite');
+  for (const f of folders) {
+    await tx.store.put(f);
+  }
+  await tx.done;
+}
+
+export async function deleteFolder(id: string): Promise<void> {
+  const db = await getDB();
+  await db.delete('folders', id);
 }

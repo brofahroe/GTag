@@ -13,6 +13,7 @@ import type {
   GeoPoint,
   HomePassTag,
   PhotoAttachment,
+  SurveyFolder,
   SurveyMarker,
 } from '../types/survey';
 
@@ -67,6 +68,10 @@ service cloud.firestore {
     }
 
     match /clusters/{clusterId} {
+      allow read, write: if isSignedIn();
+    }
+
+    match /folders/{folderId} {
       allow read, write: if isSignedIn();
     }
   }
@@ -152,6 +157,8 @@ export async function saveMarkerToFirebase(marker: SurveyMarker): Promise<void> 
     tags: marker.tags ?? [],
     status: marker.status,
     surveyor: marker.surveyor ?? '',
+    folderId: marker.folderId ?? '',
+    ownerUid: marker.ownerUid ?? '',
     customFields: marker.customFields ?? [],
     photoCount: marker.photos.length,
     createdAt: marker.createdAt,
@@ -183,6 +190,8 @@ export async function saveHomePassToFirebase(hp: HomePassTag): Promise<void> {
     fatCode: hp.fatCode ?? '',
     status: hp.status,
     surveyor: hp.surveyor ?? '',
+    folderId: hp.folderId ?? '',
+    ownerUid: hp.ownerUid ?? '',
     tags: hp.tags ?? [],
     description: hp.description ?? '',
     photoCount: hp.photos.length,
@@ -213,6 +222,8 @@ export async function saveClusterToFirebase(
     homepass: cluster.homepass ?? '',
     status: cluster.status,
     surveyor: cluster.surveyor ?? '',
+    folderId: cluster.folderId ?? '',
+    ownerUid: cluster.ownerUid ?? '',
     tags: cluster.tags ?? [],
     description: cluster.description ?? '',
     createdAt: cluster.createdAt,
@@ -225,12 +236,38 @@ export async function deleteClusterFromFirebase(id: string): Promise<void> {
   await deleteDoc(doc(db, 'clusters', id));
 }
 
+export async function saveFolderToFirebase(folder: SurveyFolder): Promise<void> {
+  const db = getFirestoreDb();
+  await setDoc(doc(db, 'folders', folder.id), {
+    id: folder.id,
+    name: folder.name,
+    ownerUid: folder.ownerUid,
+    ownerName: folder.ownerName ?? '',
+    ownerEmail: folder.ownerEmail ?? '',
+    color: folder.color || '#2563eb',
+    createdAt: folder.createdAt,
+    updatedAt: folder.updatedAt,
+  });
+}
+
+export async function deleteFolderFromFirebase(id: string): Promise<void> {
+  const db = getFirestoreDb();
+  await deleteDoc(doc(db, 'folders', id));
+}
+
 export async function pushAllToFirebase(
   markers: SurveyMarker[],
   homepasses: HomePassTag[] = [],
   clusters: ClusterBoundary[] = [],
-): Promise<{ markers: number; homepasses: number; clusters: number }> {
+  folders: SurveyFolder[] = [],
+): Promise<{
+  markers: number;
+  homepasses: number;
+  clusters: number;
+  folders: number;
+}> {
   await Promise.all([
+    ...folders.map((f) => saveFolderToFirebase(f)),
     ...markers.map((m) => saveMarkerToFirebase(m)),
     ...homepasses.map((hp) => saveHomePassToFirebase(hp)),
     ...clusters.map((cl) => saveClusterToFirebase(cl)),
@@ -239,6 +276,7 @@ export async function pushAllToFirebase(
     markers: markers.length,
     homepasses: homepasses.length,
     clusters: clusters.length,
+    folders: folders.length,
   };
 }
 
@@ -246,12 +284,14 @@ export async function pullAllFromFirebase(): Promise<{
   markers: SurveyMarker[];
   homepasses: HomePassTag[];
   clusters: ClusterBoundary[];
+  folders: SurveyFolder[];
 }> {
   const db = getFirestoreDb();
-  const [markersSnap, hpSnap, clustersSnap] = await Promise.all([
+  const [markersSnap, hpSnap, clustersSnap, foldersSnap] = await Promise.all([
     getDocs(collection(db, 'markers')),
     getDocs(collection(db, 'homepasses')),
     getDocs(collection(db, 'clusters')),
+    getDocs(collection(db, 'folders')),
   ]);
 
   const markers = await Promise.all(
@@ -277,6 +317,8 @@ export async function pullAllFromFirebase(): Promise<{
         tags: Array.isArray(r.tags) ? (r.tags as string[]) : [],
         status: (r.status as SurveyMarker['status']) ?? 'pending',
         surveyor: String(r.surveyor ?? ''),
+        folderId: String(r.folderId ?? ''),
+        ownerUid: String(r.ownerUid ?? ''),
         customFields: Array.isArray(r.customFields)
           ? (r.customFields as SurveyMarker['customFields'])
           : [],
@@ -313,6 +355,8 @@ export async function pullAllFromFirebase(): Promise<{
         fatCode: String(r.fatCode ?? ''),
         status: (r.status as HomePassTag['status']) ?? 'pending',
         surveyor: String(r.surveyor ?? ''),
+        folderId: String(r.folderId ?? ''),
+        ownerUid: String(r.ownerUid ?? ''),
         tags: Array.isArray(r.tags) ? (r.tags as string[]) : [],
         description: String(r.description ?? ''),
         photos,
@@ -343,6 +387,8 @@ export async function pullAllFromFirebase(): Promise<{
         homepass: String(r.homepass ?? ''),
         status: (r.status as ClusterBoundary['status']) ?? 'pending',
         surveyor: String(r.surveyor ?? ''),
+        folderId: String(r.folderId ?? ''),
+        ownerUid: String(r.ownerUid ?? ''),
         tags: Array.isArray(r.tags) ? (r.tags as string[]) : [],
         description: String(r.description ?? ''),
         createdAt: String(r.createdAt ?? new Date().toISOString()),
@@ -351,11 +397,26 @@ export async function pullAllFromFirebase(): Promise<{
     })
     .filter((c) => c.points.length >= 3);
 
+  const folders: SurveyFolder[] = foldersSnap.docs.map((d) => {
+    const r = d.data();
+    return {
+      id: String(r.id ?? d.id),
+      name: String(r.name ?? 'Folder'),
+      ownerUid: String(r.ownerUid ?? ''),
+      ownerName: String(r.ownerName ?? ''),
+      ownerEmail: String(r.ownerEmail ?? ''),
+      color: String(r.color ?? '#2563eb'),
+      createdAt: String(r.createdAt ?? new Date().toISOString()),
+      updatedAt: String(r.updatedAt ?? new Date().toISOString()),
+    };
+  });
+
   return {
     markers: markers.filter((m) => Number.isFinite(m.lat) && Number.isFinite(m.lng)),
     homepasses: homepasses.filter(
       (hp) => Number.isFinite(hp.lat) && Number.isFinite(hp.lng),
     ),
     clusters,
+    folders,
   };
 }

@@ -5,6 +5,7 @@ import {
   STATUS_LABELS,
   type ClusterBoundary,
   type HomePassTag,
+  type SurveyFolder,
   type SurveyMarker,
   type SurveyStatus,
 } from '../types/survey';
@@ -22,6 +23,7 @@ interface ClusterDrawerProps {
   allKnownTags: string[];
   markers: SurveyMarker[];
   homepasses: HomePassTag[];
+  folders: SurveyFolder[];
   permissions: RolePermissions;
   onSave: (cluster: ClusterBoundary) => void;
   onDelete: (id: string) => void;
@@ -46,6 +48,7 @@ export function ClusterDrawer({
   allKnownTags,
   markers,
   homepasses,
+  folders,
   permissions,
   onSave,
   onDelete,
@@ -56,6 +59,7 @@ export function ClusterDrawer({
   const [homepass, setHomepass] = useState(cluster?.homepass ?? '');
   const [color, setColor] = useState(cluster?.color ?? '#7c3aed');
   const [fillOpacity, setFillOpacity] = useState(cluster?.fillOpacity ?? 0.22);
+  const [folderId, setFolderId] = useState(cluster?.folderId ?? '');
   const [status, setStatus] = useState<SurveyStatus>(cluster?.status ?? 'pending');
   const [surveyor, setSurveyor] = useState(cluster?.surveyor ?? '');
   const [tags, setTags] = useState<string[]>(cluster?.tags ?? []);
@@ -109,6 +113,7 @@ export function ClusterDrawer({
       homepass: homepass.trim(),
       color,
       fillOpacity,
+      folderId: folderId || undefined,
       status,
       surveyor: surveyor.trim(),
       tags: finalTags,
@@ -261,6 +266,24 @@ export function ClusterDrawer({
               style={inputStyle}
             />
           </div>
+        </div>
+
+        <div>
+          <label style={labelStyle}>Folder</label>
+          <select
+            disabled={!permissions.canEditCoreFields}
+            value={folderId}
+            onChange={(e) => setFolderId(e.target.value)}
+            style={inputStyle}
+          >
+            <option value="">Tanpa Folder</option>
+            {folders.map((f) => (
+              <option key={f.id} value={f.id}>
+                {f.name}
+                {f.ownerName ? ` (${f.ownerName})` : ''}
+              </option>
+            ))}
+          </select>
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>

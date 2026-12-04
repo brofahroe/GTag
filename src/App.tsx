@@ -6,6 +6,8 @@ import {
   Crosshair,
   Download,
   Filter,
+  Folder,
+  FolderPlus,
   Home,
   Layers,
   LogOut,
@@ -43,12 +45,14 @@ import {
   type HomePassTag,
   type HomePassType,
   type SurveyCategory,
+  type SurveyFolder,
   type SurveyMarker,
   type SurveyStatus,
   type UserLocation,
 } from './types/survey';
 import {
   bulkSaveClusters,
+  bulkSaveFolders,
   bulkSaveHomePasses,
   bulkSaveMarkers,
   clearAllClusters,
@@ -56,14 +60,17 @@ import {
   clearAllMarkers,
   deleteCategory,
   deleteCluster,
+  deleteFolder,
   deleteHomePass,
   deleteMarker,
   getAllCategories,
   getAllClusters,
+  getAllFolders,
   getAllHomePasses,
   getAllMarkers,
   saveCategory,
   saveCluster,
+  saveFolder,
   saveHomePass,
   saveMarker,
 } from './utils/db';
@@ -89,10 +96,12 @@ import {
 } from './utils/io';
 import {
   deleteClusterFromFirebase,
+  deleteFolderFromFirebase,
   deleteHomePassFromFirebase,
   deleteMarkerFromFirebase,
   pullAllFromFirebase,
   saveClusterToFirebase,
+  saveFolderToFirebase,
   saveHomePassToFirebase,
   saveMarkerToFirebase,
 } from './utils/firebase';
@@ -115,6 +124,7 @@ import { MarkerDrawer } from './components/MarkerDrawer';
 import { HomePassDrawer } from './components/HomePassDrawer';
 import { ClusterDrawer } from './components/ClusterDrawer';
 import { CategoryModal } from './components/CategoryModal';
+import { FolderModal } from './components/FolderModal';
 import { SyncModal } from './components/SyncModal';
 import { LoginScreen } from './components/LoginScreen';
 import { UsersModal } from './components/UsersModal';
@@ -167,6 +177,8 @@ function createEmptyMarker(
   categories: SurveyCategory[],
   existingMarkers: SurveyMarker[],
   defaultSurveyor = '',
+  folderId?: string,
+  ownerUid?: string,
 ): SurveyMarker {
   const defaultCat = categories[0] ?? {
     id: 'np7m2',
@@ -188,6 +200,8 @@ function createEmptyMarker(
     tags: [],
     status: 'pending',
     surveyor: defaultSurveyor,
+    folderId,
+    ownerUid,
     customFields: [],
     photos: [],
     createdAt: now,
@@ -214,6 +228,8 @@ function createEmptyHomePass(
   existingHomePasses: HomePassTag[],
   clusters: ClusterBoundary[],
   defaultSurveyor = '',
+  folderId?: string,
+  ownerUid?: string,
 ): HomePassTag {
   const containingCluster = clusters.find((cl) =>
     isPointInPolygon({ lat, lng }, cl.points),
@@ -238,6 +254,8 @@ function createEmptyHomePass(
     fatCode: '',
     status: 'pending',
     surveyor: defaultSurveyor,
+    folderId,
+    ownerUid,
     tags: [],
     description: '',
     photos: [],
@@ -263,6 +281,8 @@ function createEmptyCluster(
   points: GeoPoint[],
   existingClusters: ClusterBoundary[],
   defaultSurveyor = '',
+  folderId?: string,
+  ownerUid?: string,
 ): ClusterBoundary {
   const palette = ['#7c3aed', '#2563eb', '#0891b2', '#059669', '#d97706', '#dc2626'];
   const color = palette[existingClusters.length % palette.length];
@@ -281,6 +301,8 @@ function createEmptyCluster(
     homepass: '',
     status: 'pending',
     surveyor: defaultSurveyor,
+    folderId,
+    ownerUid,
     tags: [],
     description: '',
     createdAt: now,
@@ -393,11 +415,17 @@ function AuthenticatedApp({
     [userProfile.role],
   );
   const defaultSurveyorName = userProfile.displayName || userProfile.email;
+  const defaultPersonalFolderId = `folder_${userProfile.uid}_default`;
+  const canViewAllFolders = userProfile.role !== 'surveyor';
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('markers');
   const [markers, setMarkers] = useState<SurveyMarker[]>([]);
   const [homepasses, setHomepasses] = useState<HomePassTag[]>([]);
   const [clusters, setClusters] = useState<ClusterBoundary[]>([]);
+  const [folders, setFolders] = useState<SurveyFolder[]>([]);
+  const [activeFolderId, setActiveFolderId] = useState<string>(() =>
+    userProfile.role === 'surveyor' ? `folder_${userProfile.uid}_default` : 'all',
+  );
   const [categories, setCategories] = useState<SurveyCategory[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -442,6 +470,7 @@ function AuthenticatedApp({
   const [filterTag, setFilterTag] = useState<string>('all');
 
   const [showCategoryModal, setShowCategoryModal] = useState(false);
+  const [showFolderModal, setShowFolderModal] = useState(false);
   const [showSyncModal, setShowSyncModal] = useState(false);
   const [showUsersModal, setShowUsersModal] = useState(false);
   const [firebaseAutoSync, setFirebaseAutoSync] = useState(
@@ -521,24 +550,85 @@ function AuthenticatedApp({
   useEffect(() => {
     let cancelled = false;
     async function init() {
-      const [loadedCats, loadedMarkers, loadedHomePasses, loadedClusters] =
-        await Promise.all([
-          getAllCategories(),
-          getAllMarkers(),
-          getAllHomePasses(),
-          getAllClusters(),
-        ]);
+      const [
+        loadedCats,
+        loadedMarkers,
+        loadedHomePasses,
+        loadedClusters,
+        loadedFoldersRaw,
+      ] = await Promise.all([
+        getAllCategories(),
+        getAllMarkers(),
+        getAllHomePasses(),
+        getAllClusters(),
+        getAllFolders(),
+      ]);
+      if (cancelled) return;
+
+      // Ensure the signed-in user always has their own personal default folder
+      let loadedFolders = loadedFoldersRaw;
+      const hasOwnDefault = loadedFolders.some(
+        (f) => f.id === defaultPersonalFolderId,
+      );
+      if (!hasOwnDefault) {
+        const now = new Date().toISOString();
+        const personalFolder: SurveyFolder = {
+          id: defaultPersonalFolderId,
+          name: `Folder ${userProfile.displayName || userProfile.email}`,
+          ownerUid: userProfile.uid,
+          ownerName: userProfile.displayName || userProfile.email,
+          ownerEmail: userProfile.email,
+          color: '#2563eb',
+          createdAt: now,
+          updatedAt: now,
+        };
+        await saveFolder(personalFolder);
+        loadedFolders = [personalFolder, ...loadedFolders];
+        if (loadSyncSettings().firebaseAutoSync && navigator.onLine) {
+          void saveFolderToFirebase(personalFolder).catch(() => undefined);
+        }
+      }
+
       if (cancelled) return;
       setCategories(loadedCats);
       setMarkers(loadedMarkers);
       setHomepasses(loadedHomePasses);
       setClusters(loadedClusters);
+      setFolders(loadedFolders);
       setLoading(false);
 
       if (loadSyncSettings().firebaseAutoSync && navigator.onLine) {
         try {
           const remote = await pullAllFromFirebase();
           if (cancelled) return;
+
+          if (remote.folders.length > 0) {
+            const mergedMap = new Map(loadedFolders.map((f) => [f.id, f]));
+            const toPersist: SurveyFolder[] = [];
+            for (const rf of remote.folders) {
+              const local = mergedMap.get(rf.id);
+              if (
+                !local ||
+                new Date(rf.updatedAt).getTime() >=
+                  new Date(local.updatedAt).getTime()
+              ) {
+                mergedMap.set(rf.id, rf);
+                toPersist.push(rf);
+              }
+            }
+            if (toPersist.length > 0) {
+              await bulkSaveFolders(toPersist);
+              if (!cancelled) {
+                setFolders(
+                  Array.from(mergedMap.values()).sort(
+                    (a, b) =>
+                      new Date(a.createdAt).getTime() -
+                      new Date(b.createdAt).getTime(),
+                  ),
+                );
+              }
+            }
+          }
 
           if (remote.markers.length > 0) {
             const mergedMap = new Map(loadedMarkers.map((m) => [m.id, m]));
@@ -632,7 +722,50 @@ function AuthenticatedApp({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [
+    defaultPersonalFolderId,
+    userProfile.displayName,
+    userProfile.email,
+    userProfile.uid,
+  ]);
+
+  const visibleFolders = useMemo(() => {
+    if (canViewAllFolders) return folders;
+    return folders.filter((f) => f.ownerUid === userProfile.uid);
+  }, [folders, canViewAllFolders, userProfile.uid]);
+
+  const ownFolderIds = useMemo(
+    () =>
+      new Set(
+        folders
+          .filter((f) => f.ownerUid === userProfile.uid)
+          .map((f) => f.id),
+      ),
+    [folders, userProfile.uid],
+  );
+
+  const folderMap = useMemo(
+    () => new Map(folders.map((f) => [f.id, f])),
+    [folders],
+  );
+
+  const targetCreateFolderId =
+    activeFolderId !== 'all' ? activeFolderId : defaultPersonalFolderId;
+
+  const matchesFolder = useCallback(
+    (item: { folderId?: string; ownerUid?: string }) => {
+      if (activeFolderId !== 'all') {
+        return item.folderId === activeFolderId;
+      }
+      if (canViewAllFolders) return true;
+      return (
+        !item.folderId ||
+        ownFolderIds.has(item.folderId) ||
+        item.ownerUid === userProfile.uid
+      );
+    },
+    [activeFolderId, canViewAllFolders, ownFolderIds, userProfile.uid],
+  );
 
   const allKnownTags = useMemo(() => {
     const set = new Set<string>();
@@ -667,6 +800,7 @@ function AuthenticatedApp({
   const filteredMarkers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return markers.filter((m) => {
+      if (!matchesFolder(m)) return false;
       if (filterCategory !== 'all' && m.categoryId !== filterCategory) {
         return false;
       }
@@ -687,11 +821,12 @@ function AuthenticatedApp({
       );
       return inTitle || inDesc || inSurveyor || inTags || inFields;
     });
-  }, [markers, searchQuery, filterCategory, filterStatus, filterTag]);
+  }, [markers, matchesFolder, searchQuery, filterCategory, filterStatus, filterTag]);
 
   const filteredHomePasses = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return homepasses.filter((hp) => {
+      if (!matchesFolder(hp)) return false;
       if (
         filterHomePassType !== 'all' &&
         hp.buildingType !== filterHomePassType
@@ -719,6 +854,7 @@ function AuthenticatedApp({
     });
   }, [
     homepasses,
+    matchesFolder,
     searchQuery,
     filterHomePassType,
     filterStatus,
@@ -728,6 +864,7 @@ function AuthenticatedApp({
   const filteredClusters = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return clusters.filter((cl) => {
+      if (!matchesFolder(cl)) return false;
       if (filterStatus !== 'all' && cl.status !== filterStatus) {
         return false;
       }
@@ -744,7 +881,7 @@ function AuthenticatedApp({
         cl.tags.some((t) => t.toLowerCase().includes(q))
       );
     });
-  }, [clusters, searchQuery, filterStatus, filterTag]);
+  }, [clusters, matchesFolder, searchQuery, filterStatus, filterTag]);
 
   const activeMarker = useMemo(() => {
     if (draftMarker) return draftMarker;
@@ -777,6 +914,8 @@ function AuthenticatedApp({
         homepasses,
         clusters,
         defaultSurveyorName,
+        targetCreateFolderId,
+        userProfile.uid,
       );
       setDraftHomePass(newHp);
       setSelectedHomePassId(null);
@@ -793,6 +932,8 @@ function AuthenticatedApp({
       categories,
       markers,
       defaultSurveyorName,
+      targetCreateFolderId,
+      userProfile.uid,
     );
     setDraftMarker(newMarker);
     setSelectedMarkerId(null);
@@ -812,6 +953,8 @@ function AuthenticatedApp({
       drawingClusterPoints,
       clusters,
       defaultSurveyorName,
+      targetCreateFolderId,
+      userProfile.uid,
     );
     setDraftCluster(newCluster);
     setSelectedClusterId(null);
@@ -1084,6 +1227,8 @@ function AuthenticatedApp({
                 homepasses,
                 clusters,
                 defaultSurveyorName,
+                targetCreateFolderId,
+                userProfile.uid,
               ),
             );
             setSelectedHomePassId(null);
@@ -1100,6 +1245,8 @@ function AuthenticatedApp({
                 categories,
                 markers,
                 defaultSurveyorName,
+                targetCreateFolderId,
+                userProfile.uid,
               ),
             );
             setSelectedMarkerId(null);
@@ -1233,12 +1380,17 @@ function AuthenticatedApp({
           return;
         }
 
-        await bulkSaveClusters(imported);
-        setClusters((prev) => [...imported, ...prev]);
+        const taggedImported = imported.map((cl) => ({
+          ...cl,
+          folderId: targetCreateFolderId,
+          ownerUid: userProfile.uid,
+        }));
+        await bulkSaveClusters(taggedImported);
+        setClusters((prev) => [...taggedImported, ...prev]);
         hasCenteredOnInitialLocationRef.current = true;
-        setFitBoundsTarget({ points: imported[0].points, ts: Date.now() });
+        setFitBoundsTarget({ points: taggedImported[0].points, ts: Date.now() });
         showToast(
-          `Berhasil impor ${imported.length} boundary cluster dari ${file.name}`,
+          `Berhasil impor ${taggedImported.length} boundary cluster dari ${file.name}`,
         );
         return;
       }
@@ -1260,16 +1412,23 @@ function AuthenticatedApp({
           return;
         }
 
-        await bulkSaveHomePasses(imported);
-        setHomepasses((prev) => [...imported, ...prev]);
+        const taggedImported = imported.map((hp) => ({
+          ...hp,
+          folderId: targetCreateFolderId,
+          ownerUid: userProfile.uid,
+        }));
+        await bulkSaveHomePasses(taggedImported);
+        setHomepasses((prev) => [...taggedImported, ...prev]);
         hasCenteredOnInitialLocationRef.current = true;
         setFlyToTarget({
-          lat: imported[0].lat,
-          lng: imported[0].lng,
+          lat: taggedImported[0].lat,
+          lng: taggedImported[0].lng,
           zoom: 18,
           ts: Date.now(),
         });
-        showToast(`Berhasil impor ${imported.length} HomePass dari ${file.name}`);
+        showToast(
+          `Berhasil impor ${taggedImported.length} HomePass dari ${file.name}`,
+        );
         return;
       }
 
@@ -1289,16 +1448,23 @@ function AuthenticatedApp({
         return;
       }
 
-      await bulkSaveMarkers(imported);
-      setMarkers((prev) => [...imported, ...prev]);
+      const taggedImported = imported.map((m) => ({
+        ...m,
+        folderId: targetCreateFolderId,
+        ownerUid: userProfile.uid,
+      }));
+      await bulkSaveMarkers(taggedImported);
+      setMarkers((prev) => [...taggedImported, ...prev]);
       hasCenteredOnInitialLocationRef.current = true;
       setFlyToTarget({
-        lat: imported[0].lat,
-        lng: imported[0].lng,
+        lat: taggedImported[0].lat,
+        lng: taggedImported[0].lng,
         zoom: 14,
         ts: Date.now(),
       });
-      showToast(`Berhasil impor ${imported.length} titik dari ${file.name}`);
+      showToast(
+        `Berhasil impor ${taggedImported.length} titik dari ${file.name}`,
+      );
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Gagal mengimpor file');
     } finally {
@@ -1363,11 +1529,135 @@ function AuthenticatedApp({
     showToast('Semua data titik dihapus');
   };
 
+  const handleCreateFolder = async (name: string, color: string) => {
+    const now = new Date().toISOString();
+    const newFolder: SurveyFolder = {
+      id:
+        typeof crypto !== 'undefined' && crypto.randomUUID
+          ? `folder_${crypto.randomUUID()}`
+          : `folder_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      name,
+      ownerUid: userProfile.uid,
+      ownerName: userProfile.displayName || userProfile.email,
+      ownerEmail: userProfile.email,
+      color,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await saveFolder(newFolder);
+    setFolders((prev) => [...prev, newFolder]);
+    setActiveFolderId(newFolder.id);
+    showToast(`Folder "${newFolder.name}" dibuat`);
+    if (firebaseAutoSync) {
+      void saveFolderToFirebase(newFolder).catch(() => undefined);
+    }
+  };
+
+  const handleRenameFolder = async (folderId: string, name: string) => {
+    const target = folders.find((f) => f.id === folderId);
+    if (!target) return;
+    const updated: SurveyFolder = {
+      ...target,
+      name,
+      updatedAt: new Date().toISOString(),
+    };
+    await saveFolder(updated);
+    setFolders((prev) => prev.map((f) => (f.id === folderId ? updated : f)));
+    showToast(`Folder diubah menjadi "${name}"`);
+    if (firebaseAutoSync) {
+      void saveFolderToFirebase(updated).catch(() => undefined);
+    }
+  };
+
+  const handleDeleteFolder = async (folderId: string) => {
+    const target = folders.find((f) => f.id === folderId);
+    if (!target) return;
+    const fallbackFolderId = `folder_${target.ownerUid}_default`;
+
+    await deleteFolder(folderId);
+    setFolders((prev) => prev.filter((f) => f.id !== folderId));
+    if (activeFolderId === folderId) {
+      setActiveFolderId(
+        canViewAllFolders ? 'all' : defaultPersonalFolderId,
+      );
+    }
+
+    const updatedMarkers = markers
+      .filter((m) => m.folderId === folderId)
+      .map((m) => ({ ...m, folderId: fallbackFolderId }));
+    if (updatedMarkers.length > 0) {
+      await bulkSaveMarkers(updatedMarkers);
+      setMarkers((prev) =>
+        prev.map((m) =>
+          m.folderId === folderId ? { ...m, folderId: fallbackFolderId } : m,
+        ),
+      );
+      if (firebaseAutoSync) {
+        updatedMarkers.forEach((m) => {
+          void saveMarkerToFirebase(m).catch(() => undefined);
+        });
+      }
+    }
+
+    const updatedHomePasses = homepasses
+      .filter((hp) => hp.folderId === folderId)
+      .map((hp) => ({ ...hp, folderId: fallbackFolderId }));
+    if (updatedHomePasses.length > 0) {
+      await bulkSaveHomePasses(updatedHomePasses);
+      setHomepasses((prev) =>
+        prev.map((hp) =>
+          hp.folderId === folderId ? { ...hp, folderId: fallbackFolderId } : hp,
+        ),
+      );
+      if (firebaseAutoSync) {
+        updatedHomePasses.forEach((hp) => {
+          void saveHomePassToFirebase(hp).catch(() => undefined);
+        });
+      }
+    }
+
+    const updatedClusters = clusters
+      .filter((cl) => cl.folderId === folderId)
+      .map((cl) => ({ ...cl, folderId: fallbackFolderId }));
+    if (updatedClusters.length > 0) {
+      await bulkSaveClusters(updatedClusters);
+      setClusters((prev) =>
+        prev.map((cl) =>
+          cl.folderId === folderId ? { ...cl, folderId: fallbackFolderId } : cl,
+        ),
+      );
+      if (firebaseAutoSync) {
+        updatedClusters.forEach((cl) => {
+          void saveClusterToFirebase(cl).catch(() => undefined);
+        });
+      }
+    }
+
+    showToast(`Folder "${target.name}" dihapus`);
+    if (firebaseAutoSync) {
+      void deleteFolderFromFirebase(folderId).catch(() => undefined);
+    }
+  };
+
   const handleMergeRemoteData = async (remote: {
     markers?: SurveyMarker[];
     homepasses?: HomePassTag[];
     clusters?: ClusterBoundary[];
+    folders?: SurveyFolder[];
   }) => {
+    if (Array.isArray(remote.folders) && remote.folders.length > 0) {
+      await bulkSaveFolders(remote.folders);
+      setFolders((prev) => {
+        const merged = new Map(prev.map((f) => [f.id, f]));
+        for (const f of remote.folders ?? []) {
+          merged.set(f.id, f);
+        }
+        return Array.from(merged.values()).sort(
+          (a, b) =>
+            new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+        );
+      });
+    }
     if (Array.isArray(remote.markers) && remote.markers.length > 0) {
       await bulkSaveMarkers(remote.markers);
       setMarkers((prev) => {
@@ -1621,6 +1911,73 @@ function AuthenticatedApp({
                 <LogOut size={13} />
               </button>
             </div>
+          </div>
+
+          {/* Folder Selector Bar */}
+          <div
+            style={{
+              padding: '8px 10px',
+              background: '#ffffff',
+              borderBottom: '1px solid #e2e8f0',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+            }}
+          >
+            <Folder
+              size={15}
+              color={folderMap.get(activeFolderId)?.color ?? '#2563eb'}
+              fill={`${folderMap.get(activeFolderId)?.color ?? '#2563eb'}26`}
+              style={{ flexShrink: 0 }}
+            />
+            <select
+              value={activeFolderId}
+              onChange={(e) => setActiveFolderId(e.target.value)}
+              style={{
+                flex: 1,
+                minWidth: 0,
+                padding: '6px 8px',
+                borderRadius: 7,
+                border: '1px solid #cbd5e1',
+                fontSize: 12,
+                fontWeight: 600,
+                background: '#f8fafc',
+                color: '#0f172a',
+              }}
+            >
+              <option value="all">
+                {canViewAllFolders ? 'Semua Folder Surveyor' : 'Semua Folder Saya'}
+              </option>
+              {visibleFolders.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.name}
+                  {canViewAllFolders && f.ownerName
+                    ? ` — ${f.ownerName}`
+                    : ''}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => setShowFolderModal(true)}
+              title="Buat & kelola folder survey"
+              style={{
+                padding: '6px 8px',
+                borderRadius: 7,
+                border: '1px solid #bfdbfe',
+                background: '#eff6ff',
+                color: '#1d4ed8',
+                fontSize: 11.5,
+                fontWeight: 700,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                flexShrink: 0,
+              }}
+            >
+              <FolderPlus size={13} /> Folder
+            </button>
           </div>
 
           {/* Primary Tabs: Titik / Pole vs HomePass vs Cluster */}
@@ -2934,6 +3291,7 @@ function AuthenticatedApp({
           marker={activeMarker}
           isNew={Boolean(draftMarker)}
           categories={categories}
+          folders={visibleFolders}
           allKnownTags={allKnownTags}
           permissions={permissions}
           onSave={handleSaveMarker}
@@ -2953,6 +3311,8 @@ function AuthenticatedApp({
           isNew={Boolean(draftHomePass)}
           allKnownTags={allKnownTags}
           clusterNames={clusterNames}
+          folders={visibleFolders}
+          existingHomePasses={homepasses}
           permissions={permissions}
           onSave={handleSaveHomePass}
           onDelete={handleDeleteHomePass}
@@ -2972,6 +3332,7 @@ function AuthenticatedApp({
           allKnownTags={allKnownTags}
           markers={markers}
           homepasses={homepasses}
+          folders={visibleFolders}
           permissions={permissions}
           onSave={handleSaveCluster}
           onDelete={handleDeleteCluster}
@@ -2979,6 +3340,25 @@ function AuthenticatedApp({
             setDraftCluster(null);
             setSelectedClusterId(null);
           }}
+        />
+      )}
+
+      {/* Folder Management Modal */}
+      {showFolderModal && (
+        <FolderModal
+          folders={visibleFolders}
+          activeFolderId={activeFolderId}
+          currentUser={userProfile}
+          canCreateFolder={permissions.canCreate || permissions.canManageUsers}
+          canManageAllFolders={canViewAllFolders}
+          markers={markers}
+          homepasses={homepasses}
+          clusters={clusters}
+          onSelectFolder={setActiveFolderId}
+          onCreateFolder={handleCreateFolder}
+          onRenameFolder={handleRenameFolder}
+          onDeleteFolder={handleDeleteFolder}
+          onClose={() => setShowFolderModal(false)}
         />
       )}
 
@@ -2998,6 +3378,7 @@ function AuthenticatedApp({
           markers={markers}
           homepasses={homepasses}
           clusters={clusters}
+          folders={folders}
           categories={categories}
           onMergeRemoteData={handleMergeRemoteData}
           onAutoSyncChange={setFirebaseAutoSync}

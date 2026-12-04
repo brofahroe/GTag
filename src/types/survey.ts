@@ -18,6 +18,17 @@ export interface PhotoAttachment {
   createdAt: string;
 }
 
+export interface SurveyFolder {
+  id: string;
+  name: string;
+  ownerUid: string;
+  ownerName: string;
+  ownerEmail: string;
+  color: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface SurveyMarker {
   id: string;
   title: string;
@@ -29,6 +40,8 @@ export interface SurveyMarker {
   tags: string[];
   status: SurveyStatus;
   surveyor: string;
+  folderId?: string;
+  ownerUid?: string;
   customFields: CustomField[];
   photos: PhotoAttachment[];
   createdAt: string;
@@ -86,6 +99,8 @@ export interface HomePassTag {
   fatCode: string;
   status: SurveyStatus;
   surveyor: string;
+  folderId?: string;
+  ownerUid?: string;
   tags: string[];
   description: string;
   photos: PhotoAttachment[];
@@ -108,6 +123,8 @@ export interface ClusterBoundary {
   homepass: string;
   status: SurveyStatus;
   surveyor: string;
+  folderId?: string;
+  ownerUid?: string;
   tags: string[];
   description: string;
   createdAt: string;
@@ -136,6 +153,7 @@ export interface SyncSettings {
 export interface SyncPayload {
   version: number;
   exportedAt: string;
+  folders?: SurveyFolder[];
   markers: SurveyMarker[];
   homepasses?: HomePassTag[];
   clusters?: ClusterBoundary[];

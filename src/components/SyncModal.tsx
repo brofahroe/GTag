@@ -14,6 +14,7 @@ import type {
   ClusterBoundary,
   HomePassTag,
   SurveyCategory,
+  SurveyFolder,
   SurveyMarker,
   SyncProviderTab,
   SyncSettings,
@@ -44,11 +45,13 @@ interface SyncModalProps {
   markers: SurveyMarker[];
   homepasses: HomePassTag[];
   clusters: ClusterBoundary[];
+  folders: SurveyFolder[];
   categories: SurveyCategory[];
   onMergeRemoteData: (data: {
     markers?: SurveyMarker[];
     homepasses?: HomePassTag[];
     clusters?: ClusterBoundary[];
+    folders?: SurveyFolder[];
   }) => Promise<void>;
   onAutoSyncChange?: (enabled: boolean) => void;
   onClose: () => void;
@@ -58,6 +61,7 @@ export function SyncModal({
   markers,
   homepasses,
   clusters,
+  folders,
   categories,
   onMergeRemoteData,
   onAutoSyncChange,
@@ -97,14 +101,25 @@ export function SyncModal({
     setBusy('push');
     setStatusMsg(null);
     saveSyncSettings(settings);
-    const payload = buildSyncPayload(markers, categories, homepasses, clusters);
+    const payload = buildSyncPayload(
+      markers,
+      categories,
+      homepasses,
+      clusters,
+      folders,
+    );
     try {
       if (tab === 'database') {
         if (settings.databaseMode === 'firebase') {
-          const count = await pushAllToFirebase(markers, homepasses, clusters);
+          const count = await pushAllToFirebase(
+            markers,
+            homepasses,
+            clusters,
+            folders,
+          );
           setStatusMsg({
             type: 'success',
-            text: `Berhasil simpan ${count.markers} titik, ${count.homepasses} HomePass & ${count.clusters} cluster ke Firebase Firestore (${FIREBASE_CONFIG.projectId}).`,
+            text: `Berhasil simpan ${count.folders} folder, ${count.markers} titik, ${count.homepasses} HomePass & ${count.clusters} cluster ke Firebase Firestore (${FIREBASE_CONFIG.projectId}).`,
           });
         } else if (settings.databaseMode === 'supabase') {
           const count = await pushToSupabase(settings, payload);
@@ -151,6 +166,7 @@ export function SyncModal({
         markers?: SurveyMarker[];
         homepasses?: HomePassTag[];
         clusters?: ClusterBoundary[];
+        folders?: SurveyFolder[];
       };
       if (tab === 'database') {
         result =
@@ -230,8 +246,8 @@ export function SyncModal({
                 Penyimpanan &amp; Sinkronisasi
               </div>
               <div style={{ fontSize: 11, color: '#94a3b8' }}>
-                Lokal: {markers.length} Titik • {homepasses.length} HomePass •{' '}
-                {clusters.length} Cluster
+                Lokal: {folders.length} Folder • {markers.length} Titik •{' '}
+                {homepasses.length} HP • {clusters.length} Cluster
               </div>
             </div>
           </div>

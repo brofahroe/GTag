@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   Camera,
+  ExternalLink,
   Home,
+  KeyRound,
   Plus,
   RefreshCw,
   Save,
+  Sparkles,
   Tag,
   Trash2,
   X,
@@ -17,15 +20,29 @@ import {
   type HomePassTag,
   type HomePassType,
   type PhotoAttachment,
+  type SurveyFolder,
   type SurveyStatus,
 } from '../types/survey';
-import { grabHouseNumberFromMap } from '../utils/geocode';
+import {
+  GEOCODE_PROVIDER_LABELS,
+  buildGoogleMapsUrl,
+  grabHouseNumberFromMap,
+  loadGeocodeProvider,
+  loadGoogleMapsApiKey,
+  saveGeocodeProvider,
+  saveGoogleMapsApiKey,
+  suggestHouseNumbersFromNeighbors,
+  type GeocodeProvider,
+  type HouseNumberCandidate,
+} from '../utils/geocode';
 
 interface HomePassDrawerProps {
   homepass: HomePassTag | null;
   isNew: boolean;
   allKnownTags: string[];
   clusterNames: string[];
+  folders: SurveyFolder[];
+  existingHomePasses: HomePassTag[];
   permissions: RolePermissions;
   onSave: (hp: HomePassTag) => void;
   onDelete: (id: string) => void;
@@ -86,6 +103,8 @@ export function HomePassDrawer({
   isNew,
   allKnownTags,
   clusterNames,
+  folders,
+  existingHomePasses,
   permissions,
   onSave,
   onDelete,
@@ -105,6 +124,7 @@ export function HomePassDrawer({
   const [lng, setLng] = useState(homepass ? homepass.lng.toFixed(6) : '');
   const [clusterName, setClusterName] = useState(homepass?.clusterName ?? '');
   const [fatCode, setFatCode] = useState(homepass?.fatCode ?? '');
+  const [folderId, setFolderId] = useState(homepass?.folderId ?? '');
   const [status, setStatus] = useState<SurveyStatus>(
     homepass?.status ?? 'pending',
   );
@@ -116,9 +136,32 @@ export function HomePassDrawer({
   const [previewPhoto, setPreviewPhoto] = useState<PhotoAttachment | null>(null);
   const [uploading, setUploading] = useState(false);
 
+  const [provider, setProvider] = useState<GeocodeProvider>(() =>
+    loadGeocodeProvider(),
+  );
+  const [googleApiKey, setGoogleApiKey] = useState<string>(() =>
+    loadGoogleMapsApiKey(),
+  );
+  const [showApiKeyBox, setShowApiKeyBox] = useState(false);
   const [grabbing, setGrabbing] = useState(isNew);
-  const [grabInfo, setGrabInfo] = useState<string | null>(null);
+  const [grabInfo, setGrabInfo] = useState<{
+    tone: 'ok' | 'warn' | 'err';
+    text: string;
+  } | null>(null);
+  const [candidates, setCandidates] = useState<HouseNumberCandidate[]>([]);
   const userEditedTitleRef = useRef(false);
+
+  const neighborSuggestions = useMemo(() => {
+    const parsedLat = Number(lat);
+    const parsedLng = Number(lng);
+    if (!Number.isFinite(parsedLat) || !Number.isFinite(parsedLng)) return [];
+    return suggestHouseNumbersFromNeighbors(
+      parsedLat,
+      parsedLng,
+      existingHomePasses,
+      homepass?.id,
+    );
+  }, [lat, lng, existingHomePasses, homepass?.id]);
 
   useEffect(() => {
     if (!isNew || !homepass) return;
@@ -126,19 +169,31 @@ export function HomePassDrawer({
     async function autoGrab() {
       if (!homepass) return;
       try {
-        const res = await grabHouseNumberFromMap(homepass.lat, homepass.lng);
+        const currentProvider = loadGeocodeProvider();
+        const currentKey = loadGoogleMapsApiKey();
+        const res = await grabHouseNumberFromMap(
+          homepass.lat,
+          homepass.lng,
+          currentProvider,
+          currentKey,
+        );
         if (cancelled) return;
+        setCandidates(res.candidates);
         const detectedTitle = res.houseNumber || res.buildingName;
-        if (detectedTitle && !userEditedTitleRef.current) {
+        if (res.error) {
+          setGrabInfo({ tone: 'err', text: res.error });
+        } else if (detectedTitle && !userEditedTitleRef.current) {
           setTitle(detectedTitle);
           setHouseNumber(res.houseNumber || detectedTitle);
-          setGrabInfo(`No. rumah dari map: "${detectedTitle}"`);
-        } else if (res.street) {
-          setGrabInfo(
-            'No. rumah belum tersedia di OSM untuk titik ini (isi manual / geser pin).',
-          );
+          setGrabInfo({
+            tone: 'ok',
+            text: `No. rumah dari ${res.sourceLabel}: "${detectedTitle}"`,
+          });
         } else {
-          setGrabInfo('Tidak ditemukan nomor rumah di data map untuk titik ini.');
+          setGrabInfo({
+            tone: 'warn',
+            text: 'No. rumah tidak ditemukan di peta — coba sumber lain, saran tetangga, atau isi manual.',
+          });
         }
         if (res.street) setStreet((prev) => prev || res.street);
         if (res.fullAddress) setFullAddress((prev) => prev || res.fullAddress);
@@ -154,7 +209,7 @@ export function HomePassDrawer({
 
   if (!homepass) return null;
 
-  const handleManualGrab = async () => {
+  const handleManualGrab = async (selectedProvider: GeocodeProvider = provider) => {
     const parsedLat = Number(lat);
     const parsedLng = Number(lng);
     if (!Number.isFinite(parsedLat) || !Number.isFinite(parsedLng)) {
@@ -164,22 +219,46 @@ export function HomePassDrawer({
     setGrabbing(true);
     setGrabInfo(null);
     try {
-      const res = await grabHouseNumberFromMap(parsedLat, parsedLng);
+      const res = await grabHouseNumberFromMap(
+        parsedLat,
+        parsedLng,
+        selectedProvider,
+        googleApiKey,
+      );
+      setCandidates(res.candidates);
       const detectedTitle = res.houseNumber || res.buildingName;
-      if (detectedTitle) {
+      if (res.error) {
+        setGrabInfo({ tone: 'err', text: res.error });
+      } else if (detectedTitle) {
         setTitle(detectedTitle);
         setHouseNumber(res.houseNumber || detectedTitle);
-        setGrabInfo(`No. rumah diambil dari map: "${detectedTitle}"`);
+        setGrabInfo({
+          tone: 'ok',
+          text: `Diambil dari ${res.sourceLabel}: "${detectedTitle}"`,
+        });
       } else {
-        setGrabInfo(
-          'Nomor rumah tidak ditemukan di data OSM pada koordinat ini.',
-        );
+        setGrabInfo({
+          tone: 'warn',
+          text: `Nomor rumah tidak ditemukan lewat ${GEOCODE_PROVIDER_LABELS[selectedProvider]}.`,
+        });
       }
       if (res.street) setStreet(res.street);
       if (res.fullAddress) setFullAddress(res.fullAddress);
     } finally {
       setGrabbing(false);
     }
+  };
+
+  const applyCandidate = (cand: HouseNumberCandidate) => {
+    userEditedTitleRef.current = true;
+    setTitle(cand.label);
+    setHouseNumber(cand.houseNumber || cand.label);
+    if (cand.street) setStreet(cand.street);
+    if (cand.fullAddress) setFullAddress(cand.fullAddress);
+    setGrabInfo({
+      tone: 'ok',
+      text: `Dipilih dari ${cand.sourceLabel}: "${cand.label}"`,
+    });
   };
 
   const handleTypeChange = (nextType: HomePassType) => {
@@ -243,6 +322,7 @@ export function HomePassDrawer({
       lng: parsedLng,
       clusterName: clusterName.trim(),
       fatCode: fatCode.trim(),
+      folderId: folderId || undefined,
       status,
       surveyor: surveyor.trim(),
       tags: finalTags,
@@ -332,27 +412,23 @@ export function HomePassDrawer({
               <label style={{ ...labelStyle, marginBottom: 0 }}>
                 No. Rumah / Judul Titik *
               </label>
-              {permissions.canEditCoreFields && (
-                <button
-                  type="button"
-                  disabled={grabbing}
-                  onClick={() => void handleManualGrab()}
+              {Number.isFinite(Number(lat)) && Number.isFinite(Number(lng)) && (
+                <a
+                  href={buildGoogleMapsUrl(Number(lat), Number(lng))}
+                  target="_blank"
+                  rel="noopener noreferrer"
                   style={{
-                    background: 'transparent',
-                    border: 'none',
-                    color: '#059669',
-                    fontSize: 11.5,
-                    fontWeight: 700,
-                    cursor: grabbing ? 'wait' : 'pointer',
+                    color: '#2563eb',
+                    fontSize: 11,
+                    fontWeight: 600,
+                    textDecoration: 'none',
                     display: 'inline-flex',
                     alignItems: 'center',
-                    gap: 4,
-                    padding: 0,
+                    gap: 3,
                   }}
                 >
-                  <RefreshCw size={12} />
-                  {grabbing ? 'Mengambil dari map...' : 'Grab No. Rumah'}
-                </button>
+                  Cek Google Maps <ExternalLink size={11} />
+                </a>
               )}
             </div>
             <input
@@ -368,20 +444,219 @@ export function HomePassDrawer({
               placeholder="Contoh: 12A / Blok B-5"
               style={inputStyle}
             />
-            {(grabbing || grabInfo) && (
+
+            {/* Multi-Provider Grab Bar */}
+            {permissions.canEditCoreFields && (
               <div
                 style={{
-                  marginTop: 5,
-                  fontSize: 11,
-                  color: grabbing
-                    ? '#2563eb'
-                    : grabInfo?.startsWith('No. rumah')
-                      ? '#047857'
-                      : '#64748b',
-                  fontWeight: 500,
+                  marginTop: 7,
+                  padding: 8,
+                  borderRadius: 8,
+                  background: '#f8fafc',
+                  border: '1px solid #e2e8f0',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
                 }}
               >
-                {grabbing ? 'Mencari nomor rumah dari peta OSM...' : grabInfo}
+                <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+                  <select
+                    value={provider}
+                    onChange={(e) => {
+                      const next = e.target.value as GeocodeProvider;
+                      setProvider(next);
+                      saveGeocodeProvider(next);
+                      if (next === 'google' && !googleApiKey) {
+                        setShowApiKeyBox(true);
+                      }
+                    }}
+                    style={{
+                      flex: 1,
+                      padding: '6px 8px',
+                      borderRadius: 7,
+                      border: '1px solid #cbd5e1',
+                      fontSize: 11.5,
+                      background: '#ffffff',
+                      color: '#0f172a',
+                      fontWeight: 600,
+                    }}
+                  >
+                    {(
+                      Object.keys(GEOCODE_PROVIDER_LABELS) as GeocodeProvider[]
+                    ).map((p) => (
+                      <option key={p} value={p}>
+                        {GEOCODE_PROVIDER_LABELS[p]}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={grabbing}
+                    onClick={() => void handleManualGrab(provider)}
+                    style={{
+                      padding: '6px 10px',
+                      borderRadius: 7,
+                      border: 'none',
+                      background: '#059669',
+                      color: '#ffffff',
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                      cursor: grabbing ? 'wait' : 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      flexShrink: 0,
+                    }}
+                  >
+                    <RefreshCw size={12} />
+                    {grabbing ? 'Cari...' : 'Grab'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowApiKeyBox((prev) => !prev)}
+                    title="Atur Google Maps API Key (opsional)"
+                    style={{
+                      padding: '6px 7px',
+                      borderRadius: 7,
+                      border: '1px solid #cbd5e1',
+                      background: showApiKeyBox ? '#eff6ff' : '#ffffff',
+                      color: googleApiKey ? '#059669' : '#64748b',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                    }}
+                  >
+                    <KeyRound size={13} />
+                  </button>
+                </div>
+
+                {showApiKeyBox && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <input
+                      type="password"
+                      value={googleApiKey}
+                      onChange={(e) => {
+                        setGoogleApiKey(e.target.value);
+                        saveGoogleMapsApiKey(e.target.value);
+                      }}
+                      placeholder="Google Maps Geocoding API Key (opsional)..."
+                      style={{
+                        ...inputStyle,
+                        padding: '6px 8px',
+                        fontSize: 11.5,
+                      }}
+                    />
+                    <div style={{ fontSize: 10.5, color: '#64748b' }}>
+                      Opsional: aktifkan <em>Geocoding API</em> di Google Cloud
+                      untuk pencarian nomor rumah via Google Maps.
+                    </div>
+                  </div>
+                )}
+
+                {(grabbing || grabInfo) && (
+                  <div
+                    style={{
+                      fontSize: 11,
+                      color: grabbing
+                        ? '#2563eb'
+                        : grabInfo?.tone === 'ok'
+                          ? '#047857'
+                          : grabInfo?.tone === 'err'
+                            ? '#b91c1c'
+                            : '#64748b',
+                      fontWeight: 500,
+                    }}
+                  >
+                    {grabbing
+                      ? `Mencari nomor rumah (${GEOCODE_PROVIDER_LABELS[provider]})...`
+                      : grabInfo?.text}
+                  </div>
+                )}
+
+                {/* Candidate Chips from Multiple Map Providers */}
+                {candidates.length > 0 && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                    <span
+                      style={{
+                        fontSize: 10.5,
+                        color: '#64748b',
+                        alignSelf: 'center',
+                        marginRight: 2,
+                      }}
+                    >
+                      Hasil Map:
+                    </span>
+                    {candidates.map((cand) => (
+                      <button
+                        key={`${cand.source}-${cand.label}`}
+                        type="button"
+                        onClick={() => applyCandidate(cand)}
+                        style={{
+                          fontSize: 11,
+                          padding: '2px 8px',
+                          borderRadius: 9999,
+                          border: '1px solid #a7f3d0',
+                          background: '#ecfdf5',
+                          color: '#047857',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {cand.sourceLabel}: {cand.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {/* Neighbor Auto-Increment Suggestions */}
+                {neighborSuggestions.length > 0 && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                    <span
+                      style={{
+                        fontSize: 10.5,
+                        color: '#64748b',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 3,
+                        marginRight: 2,
+                      }}
+                    >
+                      <Sparkles size={11} color="#d97706" />
+                      Tetangga ({neighborSuggestions[0].fromTitle},{' '}
+                      {neighborSuggestions[0].distanceMeters}m):
+                    </span>
+                    {neighborSuggestions.map((s) => (
+                      <button
+                        key={s.value}
+                        type="button"
+                        onClick={() => {
+                          userEditedTitleRef.current = true;
+                          setTitle(s.value);
+                          setHouseNumber(s.value);
+                          setGrabInfo({
+                            tone: 'ok',
+                            text: `Diisi dari prediksi tetangga "${s.fromTitle}" (${s.deltaLabel})`,
+                          });
+                        }}
+                        style={{
+                          fontSize: 11,
+                          padding: '2px 8px',
+                          borderRadius: 9999,
+                          border: '1px solid #fde68a',
+                          background: '#fffbeb',
+                          color: '#b45309',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {s.value}{' '}
+                        <span style={{ fontWeight: 500, opacity: 0.8 }}>
+                          ({s.deltaLabel})
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -495,6 +770,24 @@ export function HomePassDrawer({
               Tip: Geser pin HomePass langsung di peta lalu klik "Grab No. Rumah" jika ingin memperbarui nomor rumah.
             </div>
           )}
+
+          <div>
+            <label style={labelStyle}>Folder</label>
+            <select
+              disabled={!permissions.canEditCoreFields}
+              value={folderId}
+              onChange={(e) => setFolderId(e.target.value)}
+              style={inputStyle}
+            >
+              <option value="">Tanpa Folder</option>
+              {folders.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.name}
+                  {f.ownerName ? ` (${f.ownerName})` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
             <div>

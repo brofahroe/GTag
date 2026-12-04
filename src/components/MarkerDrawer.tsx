@@ -14,6 +14,7 @@ import {
   type CustomField,
   type PhotoAttachment,
   type SurveyCategory,
+  type SurveyFolder,
   type SurveyMarker,
   type SurveyStatus,
 } from '../types/survey';
@@ -22,6 +23,7 @@ interface MarkerDrawerProps {
   marker: SurveyMarker | null;
   isNew: boolean;
   categories: SurveyCategory[];
+  folders: SurveyFolder[];
   allKnownTags: string[];
   permissions: RolePermissions;
   onSave: (marker: SurveyMarker) => void;
@@ -83,6 +85,7 @@ export function MarkerDrawer({
   marker,
   isNew,
   categories,
+  folders,
   allKnownTags,
   permissions,
   onSave,
@@ -94,6 +97,7 @@ export function MarkerDrawer({
   const [lat, setLat] = useState(marker ? marker.lat.toFixed(6) : '');
   const [lng, setLng] = useState(marker ? marker.lng.toFixed(6) : '');
   const [categoryId, setCategoryId] = useState(marker?.categoryId ?? '');
+  const [folderId, setFolderId] = useState(marker?.folderId ?? '');
   const [color, setColor] = useState(marker?.color ?? '#2563eb');
   const [status, setStatus] = useState<SurveyStatus>(marker?.status ?? 'pending');
   const [surveyor, setSurveyor] = useState(marker?.surveyor ?? '');
@@ -164,6 +168,7 @@ export function MarkerDrawer({
       lat: parsedLat,
       lng: parsedLng,
       categoryId,
+      folderId: folderId || undefined,
       color,
       status,
       surveyor: surveyor.trim(),
@@ -358,6 +363,24 @@ export function MarkerDrawer({
                 }}
               />
             </div>
+          </div>
+
+          <div>
+            <label style={labelStyle}>Folder</label>
+            <select
+              disabled={!permissions.canEditCoreFields}
+              value={folderId}
+              onChange={(e) => setFolderId(e.target.value)}
+              style={inputStyle}
+            >
+              <option value="">Tanpa Folder</option>
+              {folders.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.name}
+                  {f.ownerName ? ` (${f.ownerName})` : ''}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div>
